@@ -20,8 +20,9 @@ describe('Fase 2: Simulación detallada de jornada y economía', () => {
       expect(motor.nombreDia).toBe(NOMBRES_DIAS[d]);
       expect(motor.factorDia).toBe(FACTOR_DIA[d]);
 
-      // Margarita: 40 * factor * 0.4 * 1.0 (precio de ref = 35)
-      const demandaEsperada = Math.floor(40 * FACTOR_DIA[d] * 0.4);
+      // Margarita: 40 * factorDia * factorEvento * 0.4 * 1.0 (precio de ref = 35)
+      const factorEvento = motor.obtenerEventoDia()?.factorDemanda ?? 1;
+      const demandaEsperada = Math.floor(40 * FACTOR_DIA[d] * factorEvento * 0.4);
       expect(motor.calcularDemanda('margarita')).toBe(demandaEsperada);
 
       // Simular apertura sin stock para avanzar
