@@ -6,6 +6,11 @@ import { ControladorReproduccion } from '../core/controlador-reproduccion';
 import { consultarBit } from '../core/mascara-bits';
 import { MEJORAS } from '../config/game-config';
 import {
+  registrarTexturasEntorno,
+  registrarTexturasMuebles,
+  registrarTexturasPersonajesYEfectos,
+} from './pixel-art';
+import {
   ANCHO_JUEGO,
   ALTO_JUEGO,
   PLANO_LOCAL,
@@ -13,9 +18,6 @@ import {
   ESTACIONES_CONFIG,
   ZONA_MESAS,
   POSICIONES_INTERIOR,
-  COLORES_ESCENA,
-  COLORES_PIZZA_CLIENTE,
-  COLORES_PERSONAL,
   RUTAS_CLIENTES,
   type ConfigEstacion,
 } from '../config/escena-config';
@@ -33,6 +35,9 @@ export interface EstadoVisualNucleo {
 
 interface ClienteVisual {
   contenedor: Phaser.GameObjects.Container;
+  sprite: Phaser.GameObjects.Image;
+  pizzaKey: string;
+  pasoAnim: number;
   evento: EventoCliente;
   estado: 'entrando' | 'en_fila' | 'atendiendo' | 'saliendo';
   objetivoX: number;
@@ -60,6 +65,14 @@ export class EscenaPrincipal extends Phaser.Scene {
   private capaPersonal!: Phaser.GameObjects.Container;
   private ultimoEstadoVisual: EstadoVisualNucleo | null = null;
 
+  // Animación de fuego, humo del horno y luz ambiental (Etapas 2–4)
+  private spriteHorno: Phaser.GameObjects.Image | null = null;
+  private tipoHornoActual: 'base' | 'mediano' | 'industrial' = 'base';
+  private timerFuego: Phaser.Time.TimerEvent | null = null;
+  private timerHumo: Phaser.Time.TimerEvent | null = null;
+  private frameFuego = 0;
+  private capaLuzDia: Phaser.GameObjects.Rectangle | null = null;
+
   // Resaltado del tutorial (Fase 12)
   private marcoTutorial: Phaser.GameObjects.Graphics | null = null;
   private tweenTutorial: Phaser.Tweens.Tween | null = null;
@@ -73,11 +86,32 @@ export class EscenaPrincipal extends Phaser.Scene {
   }
 
   create(): void {
+    // 0. Generar texturas pixel art en código (escala ×2 → 480×320 efectivos)
+    registrarTexturasEntorno(this);
+    registrarTexturasMuebles(this);
+    registrarTexturasPersonajesYEfectos(this);
+    this.spriteHorno = null;
+    this.frameFuego = 0;
+    if (this.timerFuego) {
+      this.timerFuego.remove(false);
+      this.timerFuego = null;
+    }
+    if (this.timerHumo) {
+      this.timerHumo.remove(false);
+      this.timerHumo = null;
+    }
+
     // 1. Fondo exterior y pisos de cada ambiente
     this.dibujarExteriorYPisos();
 
+    // 1b. Decoración a ras de suelo (alfombra de oficina bajo muebles)
+    this.dibujarDecoracionSuelo();
+
     // 2. Paredes perimetrales, tabiques interiores y puerta principal
     this.dibujarParedesYPuerta();
+
+    // 2b. Props ambientales pixel art (plantas, archivador, cuadros, cajones, tacho)
+    this.dibujarDecoracionAmbiental();
 
     // 3. Mobiliario cenital base (estantes, cocina, mostrador, mesas, oficina)
     this.dibujarBodega();
@@ -98,9 +132,38 @@ export class EscenaPrincipal extends Phaser.Scene {
     // 5. Capa para clientes animados durante la reproducción
     this.capaClientes = this.add.layer();
 
+    // 5b. Capa de iluminación ambiental mañana → tarde → noche (debajo del tutorial)
+    this.capaLuzDia = this.add
+      .rectangle(0, 0, ANCHO_JUEGO, ALTO_JUEGO, 0x000000, 0)
+      .setOrigin(0, 0)
+      .setDepth(40);
+
     // 6. Marco de resaltado del tutorial (encima de todo)
     this.marcoTutorial = this.add.graphics();
     this.marcoTutorial.setDepth(50);
+
+    // 7. Animación sutil del fuego y humo del horno (salvo prefers-reduced-motion)
+    const reducirMovimiento =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!reducirMovimiento) {
+      this.timerFuego = this.time.addEvent({
+        delay: 260,
+        loop: true,
+        callback: () => {
+          this.frameFuego = 1 - this.frameFuego;
+          if (this.spriteHorno && this.spriteHorno.active) {
+            this.spriteHorno.setTexture(`horno_${this.tipoHornoActual}_${this.frameFuego}`);
+          }
+        },
+      });
+
+      this.timerHumo = this.time.addEvent({
+        delay: 900,
+        loop: true,
+        callback: () => this.spawnearHumoHorno(),
+      });
+    }
   }
 
   /** Resalta con un marco dorado pulsante la estación indicada por el tutorial */
@@ -150,6 +213,7 @@ export class EscenaPrincipal extends Phaser.Scene {
     this.ultimoEstadoVisual = { ...estado };
 
     if (cambioMejoras) {
+      this.spriteHorno = null;
       this.capaMejoras.removeAll(true);
       this.dibujarMejorasDesdeMascara(estado.mejorasCompradas, previo, animar);
     }
@@ -173,52 +237,15 @@ export class EscenaPrincipal extends Phaser.Scene {
     const recienComprada = (bit: number) =>
       animar && previo !== null && !consultarBit(previo.mejorasCompradas, bit) && consultarBit(mascara, bit);
 
-    // 1. Horno (base vs mediano bit 0 vs industrial bit 4)
+    // 1. Horno (base vs mediano bit 0 vs industrial bit 4) en pixel art con fuego animado
     const { hornoBase } = POSICIONES_INTERIOR;
     const tieneIndustrial = consultarBit(mascara, 4);
     const tieneMediano = consultarBit(mascara, 0);
+    this.tipoHornoActual = tieneIndustrial ? 'industrial' : tieneMediano ? 'mediano' : 'base';
 
     const contHorno = this.add.container(hornoBase.x, hornoBase.y);
-    const gfxHorno = this.add.graphics();
-
-    if (tieneIndustrial) {
-      // Horno industrial: gran cámara metálica con doble boca de calor
-      gfxHorno.fillStyle(0x4b5563, 1);
-      gfxHorno.fillRoundedRect(-58, -48, 116, 96, 10);
-      gfxHorno.lineStyle(4, 0x9ca3af, 1);
-      gfxHorno.strokeRoundedRect(-58, -48, 116, 96, 10);
-      // Doble fuego industrial
-      gfxHorno.fillStyle(0xff4757, 0.95);
-      gfxHorno.fillCircle(-24, -14, 15);
-      gfxHorno.fillCircle(-24, 18, 15);
-      gfxHorno.fillStyle(0xfeca57, 0.95);
-      gfxHorno.fillCircle(-26, -14, 7);
-      gfxHorno.fillCircle(-26, 18, 7);
-      // Luz indicadora
-      gfxHorno.fillStyle(0x2ed573, 1);
-      gfxHorno.fillCircle(38, -30, 5);
-    } else if (tieneMediano) {
-      // Horno mediano: piedra reforzada más grande con borde dorado y fuego amplio
-      gfxHorno.fillStyle(0x8e3b28, 1);
-      gfxHorno.fillCircle(0, 0, 52);
-      gfxHorno.lineStyle(4, 0xf39c12, 1);
-      gfxHorno.strokeCircle(0, 0, 52);
-      gfxHorno.fillStyle(0xff6b35, 0.95);
-      gfxHorno.fillCircle(-18, 0, 20);
-      gfxHorno.fillStyle(0xfeca57, 0.95);
-      gfxHorno.fillCircle(-20, 0, 10);
-    } else {
-      // Horno inicial
-      gfxHorno.fillStyle(COLORES_ESCENA.hornoPiedra, 1);
-      gfxHorno.fillCircle(0, 0, hornoBase.radio);
-      gfxHorno.lineStyle(4, 0x4a2318, 1);
-      gfxHorno.strokeCircle(0, 0, hornoBase.radio);
-      gfxHorno.fillStyle(COLORES_ESCENA.hornoFuego, 0.9);
-      gfxHorno.fillCircle(-16, 0, 16);
-      gfxHorno.fillStyle(0xfeca57, 0.9);
-      gfxHorno.fillCircle(-18, 0, 8);
-    }
-    contHorno.add(gfxHorno);
+    this.spriteHorno = this.add.image(0, 0, `horno_${this.tipoHornoActual}_${this.frameFuego}`);
+    contHorno.add(this.spriteHorno);
     this.capaMejoras.add(contHorno);
 
     if (recienComprada(4)) {
@@ -231,23 +258,14 @@ export class EscenaPrincipal extends Phaser.Scene {
       if (m) this.mostrarTextoFlotante(hornoBase.x, hornoBase.y - 55, `−Bs ${m.costo}`, '#ff6b6b');
     }
 
-    // 2. Bodega ampliada (bit 1): estantes extra
+    // 2. Bodega ampliada (bit 1): estantes extra pixel art
     if (consultarBit(mascara, 1)) {
       const contBodegaExtra = this.add.container(0, 0);
-      const gfxBod = this.add.graphics();
-      const colores = [0x63cdda, 0xf8a5c2, 0xf5cd79, 0x786fa6];
-
-      POSICIONES_INTERIOR.estantesBodegaExtra.forEach((est, idx) => {
-        gfxBod.fillStyle(COLORES_ESCENA.estante, 1);
-        gfxBod.fillRoundedRect(est.x, est.y, est.ancho, est.alto, 4);
-        gfxBod.lineStyle(2, 0xf39c12, 0.9);
-        gfxBod.strokeRoundedRect(est.x, est.y, est.ancho, est.alto, 4);
-        for (let i = 0; i < 4; i++) {
-          gfxBod.fillStyle(colores[(idx + i) % colores.length], 0.95);
-          gfxBod.fillRect(est.x + 8 + i * 30, est.y + 6, 22, 18);
-        }
+      POSICIONES_INTERIOR.estantesBodegaExtra.forEach((est) => {
+        contBodegaExtra.add(
+          this.add.image(est.x + est.ancho / 2, est.y + est.alto / 2, 'mueble_estante_oro')
+        );
       });
-      contBodegaExtra.add(gfxBod);
       this.capaMejoras.add(contBodegaExtra);
 
       if (recienComprada(1)) {
@@ -261,16 +279,7 @@ export class EscenaPrincipal extends Phaser.Scene {
     if (consultarBit(mascara, 2)) {
       const bat = POSICIONES_INTERIOR.batidoraIndustrial;
       const contBat = this.add.container(bat.x, bat.y);
-      const gfxBat = this.add.graphics();
-      gfxBat.fillStyle(0xbdc3c7, 1);
-      gfxBat.fillCircle(0, 0, 18);
-      gfxBat.lineStyle(3, 0x7f8c8d, 1);
-      gfxBat.strokeCircle(0, 0, 18);
-      gfxBat.fillStyle(0x2c3e50, 1);
-      gfxBat.fillCircle(0, 0, 8);
-      gfxBat.fillStyle(0x3498db, 1);
-      gfxBat.fillRect(-4, -18, 8, 8);
-      contBat.add(gfxBat);
+      contBat.add(this.add.image(0, 0, 'mejora_batidora'));
       this.capaMejoras.add(contBat);
 
       if (recienComprada(2)) {
@@ -283,24 +292,7 @@ export class EscenaPrincipal extends Phaser.Scene {
     // 4. Caja registradora (base vs caja moderna bit 3)
     const caja = POSICIONES_INTERIOR.cajaRegistradora;
     const contCaja = this.add.container(caja.x + caja.ancho / 2, caja.y - 4);
-    const gfxCaja = this.add.graphics();
-    if (consultarBit(mascara, 3)) {
-      // Caja moderna: pantalla táctil azul brillante + impresora
-      gfxCaja.fillStyle(0x1e272e, 1);
-      gfxCaja.fillRoundedRect(-26, -18, 52, 36, 5);
-      gfxCaja.lineStyle(2, 0x00d2d3, 1);
-      gfxCaja.strokeRoundedRect(-26, -18, 52, 36, 5);
-      gfxCaja.fillStyle(0x0abde3, 0.95);
-      gfxCaja.fillRect(-18, -12, 36, 16);
-      gfxCaja.fillStyle(0xecf0f1, 1);
-      gfxCaja.fillRect(-10, 8, 20, 6);
-    } else {
-      gfxCaja.fillStyle(COLORES_ESCENA.caja, 1);
-      gfxCaja.fillRoundedRect(-22, -16, 44, 32, 4);
-      gfxCaja.fillStyle(0x2ecc71, 0.9);
-      gfxCaja.fillRect(-14, -10, 28, 10);
-    }
-    contCaja.add(gfxCaja);
+    contCaja.add(this.add.image(0, 0, consultarBit(mascara, 3) ? 'caja_moderna' : 'caja_base'));
     this.capaMejoras.add(contCaja);
 
     if (recienComprada(3)) {
@@ -313,14 +305,7 @@ export class EscenaPrincipal extends Phaser.Scene {
     if (consultarBit(mascara, 5)) {
       for (const mesa of ZONA_MESAS.mesas) {
         const contMesa = this.add.container(mesa.x, mesa.y);
-        const gfxMesa = this.add.graphics();
-        gfxMesa.fillStyle(0xc0392b, 0.92);
-        gfxMesa.fillCircle(0, 0, mesa.radio - 4);
-        gfxMesa.lineStyle(2, 0xf7b731, 0.95);
-        gfxMesa.strokeCircle(0, 0, mesa.radio - 4);
-        gfxMesa.fillStyle(0xfeca57, 1);
-        gfxMesa.fillCircle(0, 0, 5);
-        contMesa.add(gfxMesa);
+        contMesa.add(this.add.image(0, 0, 'mejora_mesa_mantel'));
         this.capaMejoras.add(contMesa);
         if (recienComprada(5)) {
           this.animarAparicion(contMesa);
@@ -337,15 +322,7 @@ export class EscenaPrincipal extends Phaser.Scene {
       const delX = 355;
       const delY = 584;
       const contDel = this.add.container(delX, delY);
-      const gfxDel = this.add.graphics();
-      gfxDel.fillStyle(0x2c3e50, 1);
-      gfxDel.fillRoundedRect(-22, -12, 44, 24, 6);
-      gfxDel.fillStyle(0xff6b35, 1);
-      gfxDel.fillRoundedRect(-18, -10, 20, 20, 4);
-      gfxDel.lineStyle(2, 0xfeca57, 1);
-      gfxDel.strokeRoundedRect(-18, -10, 20, 20, 4);
-      const ico = this.add.text(10, 0, '🛵', { fontSize: '14px' }).setOrigin(0.5);
-      contDel.add([gfxDel, ico]);
+      contDel.add(this.add.image(0, 0, 'mejora_scooter'));
       this.capaMejoras.add(contDel);
 
       if (recienComprada(6)) {
@@ -366,43 +343,78 @@ export class EscenaPrincipal extends Phaser.Scene {
     for (let i = 0; i < Math.min(cocineros, POSICIONES_INTERIOR.puestosCocineros.length); i++) {
       const pos = POSICIONES_INTERIOR.puestosCocineros[i];
       const esNuevo = animar && previo !== null && i >= previo.cocineros;
-      this.crearEmpleadoVisual(pos.x, pos.y, COLORES_PERSONAL.cocinero, '👨‍🍳', esNuevo);
+      this.crearEmpleadoVisual(pos.x, pos.y, 'cocinero', esNuevo);
     }
 
     // Cajeros
     for (let i = 0; i < Math.min(cajeros, POSICIONES_INTERIOR.puestosCajeros.length); i++) {
       const pos = POSICIONES_INTERIOR.puestosCajeros[i];
       const esNuevo = animar && previo !== null && i >= previo.cajeros;
-      this.crearEmpleadoVisual(pos.x, pos.y, COLORES_PERSONAL.cajero, '💳', esNuevo);
+      this.crearEmpleadoVisual(pos.x, pos.y, 'cajero', esNuevo);
     }
   }
 
   private crearEmpleadoVisual(
     x: number,
     y: number,
-    color: number,
-    icono: string,
+    rol: 'cocinero' | 'cajero',
     esNuevo: boolean
   ): void {
     const cont = this.add.container(x, y);
-    const circulo = this.add.circle(0, 0, 12, color, 1);
-    circulo.setStrokeStyle(2, 0xffffff, 0.95);
-    const txt = this.add.text(0, 0, icono, { fontSize: '12px' }).setOrigin(0.5);
-    cont.add([circulo, txt]);
+    const sprite = this.add.image(0, 0, rol === 'cocinero' ? 'personaje_cocinero' : 'personaje_cajero');
+    cont.add(sprite);
     this.capaPersonal.add(cont);
 
     if (esNuevo) {
       this.animarAparicion(cont);
     }
 
-    // Animación suave de "trabajo"
+    const reducirMovimiento =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!reducirMovimiento) {
+      // Animación suave de "trabajo"
+      this.tweens.add({
+        targets: cont,
+        y: y - 3,
+        duration: 650,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    }
+  }
+
+  /** Genera una nubecita pixel art de humo sobre la chimenea del horno */
+  private spawnearHumoHorno(): void {
+    const x = POSICIONES_INTERIOR.hornoBase.x + 14;
+    const y = POSICIONES_INTERIOR.hornoBase.y - 16;
+    const humo = this.add.image(x, y, 'fx_humo').setScale(0.7).setAlpha(0.75);
+    this.capaMejoras.add(humo);
+
     this.tweens.add({
-      targets: cont,
-      y: y - 3,
-      duration: 650,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut',
+      targets: humo,
+      y: y - 28,
+      x: x + 4,
+      scaleX: 1.3,
+      scaleY: 1.3,
+      alpha: 0,
+      duration: 1400,
+      ease: 'Sine.easeOut',
+      onComplete: () => humo.destroy(),
+    });
+  }
+
+  /** Moneda pixel art flotante al completar una venta en mostrador */
+  private mostrarMonedaVenta(x: number, y: number): void {
+    const moneda = this.add.image(x, y, 'fx_moneda').setDepth(35);
+    this.tweens.add({
+      targets: moneda,
+      y: y - 26,
+      alpha: 0,
+      duration: 550,
+      ease: 'Cubic.easeOut',
+      onComplete: () => moneda.destroy(),
     });
   }
 
@@ -504,6 +516,9 @@ export class EscenaPrincipal extends Phaser.Scene {
     this.controlador = null;
     this.alTickReproduccion = null;
     this.alTerminarReproduccion = null;
+    if (this.capaLuzDia) {
+      this.capaLuzDia.setAlpha(0);
+    }
   }
 
   override update(_time: number, delta: number): void {
@@ -520,6 +535,7 @@ export class EscenaPrincipal extends Phaser.Scene {
       this.actualizarClientes(deltaSeg * this.controlador.velocidad);
     }
 
+    this.actualizarLuzAmbiental(this.controlador.obtenerProgreso());
     this.alTickReproduccion?.();
 
     if (this.controlador.terminado) {
@@ -529,20 +545,44 @@ export class EscenaPrincipal extends Phaser.Scene {
     }
   }
 
+  /** Ajusta el tinte ambiental del día (08:00 mañana → mediodía → atardecer → 20:00 noche) */
+  private actualizarLuzAmbiental(progreso: number): void {
+    if (!this.capaLuzDia) return;
+
+    if (progreso < 0.25) {
+      const alpha = 0.06 * (1 - progreso / 0.25);
+      this.capaLuzDia.setFillStyle(0xffeaa7, alpha);
+    } else if (progreso < 0.65) {
+      this.capaLuzDia.setAlpha(0);
+    } else if (progreso < 0.85) {
+      const t = (progreso - 0.65) / 0.20;
+      this.capaLuzDia.setFillStyle(0xff9f43, 0.12 * t);
+    } else {
+      const t = Math.min(1, (progreso - 0.85) / 0.15);
+      this.capaLuzDia.setFillStyle(0x1b2a4a, 0.12 + 0.10 * t);
+    }
+  }
+
   private spawnearCliente(evento: EventoCliente): void {
-    const colorPizza = COLORES_PIZZA_CLIENTE[evento.pizzaId] ?? 0xffffff;
+    const pizzaKey =
+      evento.pizzaId === 'margarita' || evento.pizzaId === 'pepperoni' || evento.pizzaId === 'hawaiana'
+        ? evento.pizzaId
+        : 'margarita';
+
     const contenedor = this.add.container(
       RUTAS_CLIENTES.entradaExterior.x,
       RUTAS_CLIENTES.entradaExterior.y
     );
 
-    const cuerpo = this.add.circle(0, 0, 10, colorPizza, 1);
-    cuerpo.setStrokeStyle(2, 0xffffff, 0.9);
-    contenedor.add(cuerpo);
+    const sprite = this.add.image(0, 0, `cliente_${pizzaKey}_0`);
+    contenedor.add(sprite);
     this.capaClientes.add(contenedor);
 
     const cliente: ClienteVisual = {
       contenedor,
+      sprite,
+      pizzaKey,
+      pasoAnim: 0,
       evento,
       estado: 'entrando',
       objetivoX: RUTAS_CLIENTES.entradaInterior.x,
@@ -583,6 +623,9 @@ export class EscenaPrincipal extends Phaser.Scene {
       } else {
         cliente.contenedor.x += (dx / dist) * paso;
         cliente.contenedor.y += (dy / dist) * paso;
+        cliente.pasoAnim += deltaEscalado * 6;
+        const frame = Math.floor(cliente.pasoAnim) % 2;
+        cliente.sprite.setTexture(`cliente_${cliente.pizzaKey}_${frame}`);
       }
     }
 
@@ -647,7 +690,11 @@ export class EscenaPrincipal extends Phaser.Scene {
     // Indicador visual del resultado (atendido o causa de pérdida)
     let textoEtiqueta = '🍕';
     let colorTexto = '#2ecc71';
-    if (cliente.evento.resultado === 'sin_stock') {
+    if (cliente.evento.resultado === 'atendido') {
+      const caja = this.add.image(0, 6, 'fx_caja_pizza');
+      cliente.contenedor.add(caja);
+      this.mostrarMonedaVenta(cliente.contenedor.x, cliente.contenedor.y - 10);
+    } else if (cliente.evento.resultado === 'sin_stock') {
       textoEtiqueta = '❌ Sin stock';
       colorTexto = '#ff6b6b';
     } else if (cliente.evento.resultado === 'sin_cajeros') {
@@ -675,140 +722,134 @@ export class EscenaPrincipal extends Phaser.Scene {
     cliente.objetivoY = cliente.waypoints[0].y;
   }
 
-  /** Dibuja el fondo exterior y los pisos diferenciados de cada zona */
+  /** Dibuja el fondo exterior y los pisos diferenciados de cada zona en pixel art */
   private dibujarExteriorYPisos(): void {
-    const gfx = this.add.graphics();
+    // Fondo exterior (adoquín nocturno)
+    this.add.tileSprite(0, 0, ANCHO_JUEGO, ALTO_JUEGO, 'tile_exterior').setOrigin(0, 0);
 
-    // Fondo exterior
-    gfx.fillStyle(COLORES_ESCENA.exterior, 1);
-    gfx.fillRect(0, 0, ANCHO_JUEGO, ALTO_JUEGO);
+    // Piso general del salón de comidas (damero cálido)
+    this.add
+      .tileSprite(PLANO_LOCAL.x, PLANO_LOCAL.y, PLANO_LOCAL.ancho, PLANO_LOCAL.alto, 'tile_salon')
+      .setOrigin(0, 0);
 
-    // Piso general del salón de comidas
-    gfx.fillStyle(COLORES_ESCENA.pisoSalon, 1);
-    gfx.fillRect(PLANO_LOCAL.x, PLANO_LOCAL.y, PLANO_LOCAL.ancho, PLANO_LOCAL.alto);
-
-    // Patrón sutil de baldosas en el salón
-    const tamBaldosa = 38;
-    gfx.fillStyle(COLORES_ESCENA.pisoSalonBaldosa, 0.55);
-    for (let x = PLANO_LOCAL.x; x < PLANO_LOCAL.x + PLANO_LOCAL.ancho; x += tamBaldosa) {
-      for (let y = PLANO_LOCAL.y; y < PLANO_LOCAL.y + PLANO_LOCAL.alto; y += tamBaldosa) {
-        const ix = Math.floor((x - PLANO_LOCAL.x) / tamBaldosa);
-        const iy = Math.floor((y - PLANO_LOCAL.y) / tamBaldosa);
-        if ((ix + iy) % 2 === 0) {
-          const w = Math.min(tamBaldosa, PLANO_LOCAL.x + PLANO_LOCAL.ancho - x);
-          const h = Math.min(tamBaldosa, PLANO_LOCAL.y + PLANO_LOCAL.alto - y);
-          gfx.fillRect(x, y, w, h);
-        }
-      }
-    }
-
-    // Piso Bodega
+    // Piso Bodega (tablones de madera)
     const bod = ESTACIONES_CONFIG.bodega;
-    gfx.fillStyle(COLORES_ESCENA.pisoBodega, 1);
-    gfx.fillRect(bod.x, bod.y, bod.ancho, bod.alto);
+    this.add.tileSprite(bod.x, bod.y, bod.ancho, bod.alto, 'tile_bodega').setOrigin(0, 0);
 
-    // Piso Cocina & Horno
+    // Piso Cocina & Horno (cerámica gris-azulada)
     const hor = ESTACIONES_CONFIG.horno;
-    gfx.fillStyle(COLORES_ESCENA.pisoCocina, 1);
-    gfx.fillRect(hor.x, hor.y, hor.ancho, hor.alto);
+    this.add.tileSprite(hor.x, hor.y, hor.ancho, hor.alto, 'tile_cocina').setOrigin(0, 0);
 
-    // Piso Oficina
+    // Piso Oficina (parquet azulado)
     const ofi = ESTACIONES_CONFIG.oficina;
-    gfx.fillStyle(COLORES_ESCENA.pisoOficina, 1);
-    gfx.fillRect(ofi.x, ofi.y, ofi.ancho, ofi.alto);
+    this.add.tileSprite(ofi.x, ofi.y, ofi.ancho, ofi.alto, 'tile_oficina').setOrigin(0, 0);
+
+    // Sombra sutil (ambient occlusion) en bordes interiores debajo de paredes
+    const ao = this.add.graphics();
+    ao.fillStyle(0x000000, 0.24);
+    ao.fillRect(PLANO_LOCAL.x + 6, PLANO_LOCAL.y + 6, PLANO_LOCAL.ancho - 12, 10);
+    ao.fillStyle(0x000000, 0.16);
+    ao.fillRect(PLANO_LOCAL.x + 6, PLANO_LOCAL.y + 6, 8, PLANO_LOCAL.alto - 12);
+    // Transición suave bajo Bodega y Cocina
+    ao.fillStyle(0x000000, 0.18);
+    ao.fillRect(bod.x, bod.y + bod.alto + 4, 250, 7);
+    ao.fillRect(hor.x + 120, hor.y + hor.alto + 4, hor.ancho - 120, 7);
+    ao.fillRect(ofi.x + 70, ofi.y + 4, ofi.ancho - 70, 7);
+  }
+
+  /** Dibuja alfombras y elementos planos a ras de suelo debajo del mobiliario */
+  private dibujarDecoracionSuelo(): void {
+    this.add.image(805, 493, 'prop_alfombra_oficina');
   }
 
   /** Dibuja las paredes exteriores, divisiones internas con pasos y puerta de entrada */
   private dibujarParedesYPuerta(): void {
-    const gfx = this.add.graphics();
-    const { x, y, ancho, alto, grosorPared } = PLANO_LOCAL;
+    const { x, y, ancho, alto } = PLANO_LOCAL;
+    const grosor = 12;
+    const mitad = grosor / 2;
+    const puertaIzq = PUERTA_ENTRADA.x - PUERTA_ENTRADA.ancho / 2;
+    const puertaDer = PUERTA_ENTRADA.x + PUERTA_ENTRADA.ancho / 2;
 
-    // Paredes exteriores (excepto abertura de la puerta abajo)
-    gfx.lineStyle(grosorPared, COLORES_ESCENA.paredBorde, 1);
+    // Sombra proyectada de las paredes exteriores e interiores
+    const sombra = this.add.graphics();
+    sombra.fillStyle(0x000000, 0.25);
+    sombra.fillRect(x, y + mitad, ancho, 6);
 
-    // Pared superior
-    gfx.beginPath();
-    gfx.moveTo(x, y);
-    gfx.lineTo(x + ancho, y);
-    // Pared derecha
-    gfx.lineTo(x + ancho, y + alto);
-    // Pared inferior derecha hasta puerta
-    gfx.lineTo(PUERTA_ENTRADA.x + PUERTA_ENTRADA.ancho / 2, y + alto);
-    gfx.strokePath();
+    // Paredes perimetrales (ladrillo pixel art)
+    this.add.tileSprite(x - mitad, y - mitad, ancho + grosor, grosor, 'tile_pared_h').setOrigin(0, 0);
+    this.add.tileSprite(x - mitad, y - mitad, grosor, alto + grosor, 'tile_pared_v').setOrigin(0, 0);
+    this.add.tileSprite(x + ancho - mitad, y - mitad, grosor, alto + grosor, 'tile_pared_v').setOrigin(0, 0);
 
-    // Pared izquierda y tramo inferior izquierdo hasta puerta
-    gfx.beginPath();
-    gfx.moveTo(PUERTA_ENTRADA.x - PUERTA_ENTRADA.ancho / 2, y + alto);
-    gfx.lineTo(x, y + alto);
-    gfx.lineTo(x, y);
-    gfx.strokePath();
+    // Pared inferior dividida por el vano de la puerta principal
+    this.add
+      .tileSprite(x - mitad, y + alto - mitad, puertaIzq - (x - mitad), grosor, 'tile_pared_h')
+      .setOrigin(0, 0);
+    this.add
+      .tileSprite(puertaDer, y + alto - mitad, x + ancho + mitad - puertaDer, grosor, 'tile_pared_h')
+      .setOrigin(0, 0);
 
-    // Tapete y marco de puerta principal
-    gfx.fillStyle(COLORES_ESCENA.puerta, 0.25);
-    gfx.fillRect(
-      PUERTA_ENTRADA.x - PUERTA_ENTRADA.ancho / 2,
-      PUERTA_ENTRADA.y - 12,
-      PUERTA_ENTRADA.ancho,
-      14
-    );
-    gfx.lineStyle(3, COLORES_ESCENA.puerta, 1);
-    gfx.strokeRect(
-      PUERTA_ENTRADA.x - PUERTA_ENTRADA.ancho / 2,
-      PUERTA_ENTRADA.y - 4,
-      PUERTA_ENTRADA.ancho,
-      8
-    );
+    // Tapete de bienvenida y marco de puerta principal en pixel art
+    this.add.image(PUERTA_ENTRADA.x, PUERTA_ENTRADA.y - 18, 'prop_tapete');
+    this.add.image(PUERTA_ENTRADA.x, PUERTA_ENTRADA.y, 'prop_puerta');
 
-    this.add.text(PUERTA_ENTRADA.x, PUERTA_ENTRADA.y - 18, '▲ ENTRADA', {
+    this.add.text(PUERTA_ENTRADA.x, PUERTA_ENTRADA.y - 36, '▲ ENTRADA', {
       fontFamily: 'Segoe UI, sans-serif',
       fontSize: '11px',
       fontStyle: 'bold',
       color: '#f7b731',
     }).setOrigin(0.5);
 
-    // Tabiques internos (con vanos/pasillos abiertos)
+    // Tabiques internos (con vanos/pasillos abiertos conservando coordenadas)
     const bod = ESTACIONES_CONFIG.bodega;
     const hor = ESTACIONES_CONFIG.horno;
     const ofi = ESTACIONES_CONFIG.oficina;
+    const gTabique = 10;
+    const mTab = gTabique / 2;
 
-    gfx.lineStyle(5, COLORES_ESCENA.pared, 1);
-    gfx.beginPath();
     // División vertical Bodega / Cocina (con paso abierto abajo)
-    gfx.moveTo(bod.x + bod.ancho, bod.y);
-    gfx.lineTo(bod.x + bod.ancho, bod.y + 150);
-
+    this.add.tileSprite(bod.x + bod.ancho - mTab, bod.y, gTabique, 150, 'tile_pared_v').setOrigin(0, 0);
     // Pared inferior Bodega (con paso hacia salón)
-    gfx.moveTo(bod.x, bod.y + bod.alto);
-    gfx.lineTo(bod.x + 250, bod.y + bod.alto);
-
+    this.add.tileSprite(bod.x, bod.y + bod.alto - mTab, 250, gTabique, 'tile_pared_h').setOrigin(0, 0);
     // Pared inferior Cocina (con paso detrás del mostrador)
-    gfx.moveTo(hor.x + 120, hor.y + hor.alto);
-    gfx.lineTo(hor.x + hor.ancho, hor.y + hor.alto);
-
+    this.add
+      .tileSprite(hor.x + 120, hor.y + hor.alto - mTab, hor.ancho - 120, gTabique, 'tile_pared_h')
+      .setOrigin(0, 0);
     // Paredes Oficina (arriba e izquierda con puerta)
-    gfx.moveTo(ofi.x + 70, ofi.y);
-    gfx.lineTo(ofi.x + ofi.ancho, ofi.y);
-    gfx.moveTo(ofi.x, ofi.y + 70);
-    gfx.lineTo(ofi.x, ofi.y + ofi.alto);
-    gfx.strokePath();
+    this.add
+      .tileSprite(ofi.x + 70, ofi.y - mTab, ofi.ancho - 70, gTabique, 'tile_pared_h')
+      .setOrigin(0, 0);
+    this.add
+      .tileSprite(ofi.x - mTab, ofi.y + 70, gTabique, ofi.alto - 70, 'tile_pared_v')
+      .setOrigin(0, 0);
   }
 
-  /** Dibuja los estantes y cajas de insumos dentro de la Bodega */
+  /** Dibuja los props pixel art ambientales (plantas, archivador, cuadros, cajones, tacho) */
+  private dibujarDecoracionAmbiental(): void {
+    // Oficina: archivador sobre la pared superior
+    this.add.image(790, 394, 'prop_archivador');
+
+    // Plantas en 4 esquinas despejadas (sin obstruir rutas ni estaciones)
+    this.add.image(48, 590, 'prop_planta');
+    this.add.image(196, 590, 'prop_planta');
+    this.add.image(618, 590, 'prop_planta');
+    this.add.image(906, 398, 'prop_planta');
+
+    // Bodega: cajones de madera apilados en esquina superior derecha
+    this.add.image(376, 108, 'prop_caja_madera');
+    this.add.image(372, 134, 'prop_caja_madera').setScale(0.9);
+
+    // Cocina: tacho metálico en esquina superior izquierda
+    this.add.image(432, 104, 'prop_basurero');
+
+    // Cuadros decorativos de pizza en paredes
+    this.add.image(700, 88, 'prop_cuadro_pizza');
+    this.add.image(68, 310, 'prop_cuadro_pizza');
+  }
+
+  /** Dibuja los estantes y cajas de insumos dentro de la Bodega en pixel art */
   private dibujarBodega(): void {
-    const gfx = this.add.graphics();
-    const coloresCajas = [0xf5cd79, 0xe15f41, 0xf7d794, 0x786fa6, 0x63cdda, 0xf8a5c2];
-
-    POSICIONES_INTERIOR.estantesBodega.forEach((est, idx) => {
-      gfx.fillStyle(COLORES_ESCENA.estante, 1);
-      gfx.fillRoundedRect(est.x, est.y, est.ancho, est.alto, 4);
-      gfx.lineStyle(2, COLORES_ESCENA.estanteBorde, 1);
-      gfx.strokeRoundedRect(est.x, est.y, est.ancho, est.alto, 4);
-
-      // Cajas/insumos sobre cada estante
-      for (let i = 0; i < 4; i++) {
-        gfx.fillStyle(coloresCajas[(idx * 2 + i) % coloresCajas.length], 0.9);
-        gfx.fillRect(est.x + 8 + i * 30, est.y + 6, 22, 18);
-      }
+    POSICIONES_INTERIOR.estantesBodega.forEach((est) => {
+      this.add.image(est.x + est.ancho / 2, est.y + est.alto / 2, 'mueble_estante');
     });
 
     // Etiqueta de zona
@@ -816,58 +857,26 @@ export class EscenaPrincipal extends Phaser.Scene {
     this.crearEtiquetaZona(bod.x + 275, bod.y + 32, bod.titulo, bod.subtitulo, '#f39c12');
   }
 
-  /** Dibuja el mesón de preparación (el horno se dibuja dinámicamente según mejoras) */
+  /** Dibuja el mesón de preparación en pixel art (el horno se dibuja dinámicamente según mejoras) */
   private dibujarCocinaYHorno(): void {
-    const gfx = this.add.graphics();
     const { mesonCocina } = POSICIONES_INTERIOR;
-
-    // Mesón de preparación de acero inoxidable
-    gfx.fillStyle(COLORES_ESCENA.meson, 1);
-    gfx.fillRoundedRect(mesonCocina.x, mesonCocina.y, mesonCocina.ancho, mesonCocina.alto, 6);
-    gfx.lineStyle(2, COLORES_ESCENA.mesonBorde, 1);
-    gfx.strokeRoundedRect(mesonCocina.x, mesonCocina.y, mesonCocina.ancho, mesonCocina.alto, 6);
-
-    // Pizzas en preparación / tablas sobre el mesón
-    gfx.fillStyle(0xd4a373, 1);
-    gfx.fillCircle(mesonCocina.x + 55, mesonCocina.y + 23, 14);
-    gfx.fillCircle(mesonCocina.x + 125, mesonCocina.y + 23, 14);
-    gfx.fillStyle(0xe74c3c, 0.85);
-    gfx.fillCircle(mesonCocina.x + 125, mesonCocina.y + 23, 10);
+    this.add.image(mesonCocina.x + mesonCocina.ancho / 2, mesonCocina.y + mesonCocina.alto / 2, 'mueble_meson');
 
     const hor = ESTACIONES_CONFIG.horno;
     this.crearEtiquetaZona(hor.x + 200, hor.y + 205, hor.titulo, hor.subtitulo, '#ff6b6b');
   }
 
-  /** Dibuja el mostrador de atención y vitrina (la caja se dibuja dinámicamente) */
+  /** Dibuja el mostrador de atención y vitrina en pixel art (la caja se dibuja dinámicamente) */
   private dibujarMostrador(): void {
-    const gfx = this.add.graphics();
     const mos = ESTACIONES_CONFIG.mostrador;
-
-    // Barra principal del mostrador
-    gfx.fillStyle(COLORES_ESCENA.mostradorMadera, 1);
-    gfx.fillRoundedRect(mos.x, mos.y, mos.ancho, 42, 6);
-    gfx.fillStyle(COLORES_ESCENA.mostradorTope, 1);
-    gfx.fillRoundedRect(mos.x + 4, mos.y + 4, mos.ancho - 8, 34, 4);
-
-    // Vitrina de pizzas en el mostrador
-    gfx.fillStyle(0xdfe6e9, 0.3);
-    gfx.fillRoundedRect(mos.x + 200, mos.y + 6, 110, 30, 4);
-    gfx.fillStyle(0xf1c40f, 0.9);
-    gfx.fillCircle(mos.x + 225, mos.y + 21, 9);
-    gfx.fillStyle(0xe74c3c, 0.9);
-    gfx.fillCircle(mos.x + 255, mos.y + 21, 9);
-    gfx.fillStyle(0x2ecc71, 0.9);
-    gfx.fillCircle(mos.x + 285, mos.y + 21, 9);
+    this.add.image(mos.x + mos.ancho / 2, mos.y + 21, 'mueble_mostrador');
 
     this.crearEtiquetaZona(mos.x + mos.ancho / 2, mos.y + 66, mos.titulo, mos.subtitulo, '#2ecc71');
   }
 
-  /** Dibuja las mesas y sillas del comedor */
+  /** Dibuja las mesas y sillas del comedor en pixel art */
   private dibujarZonaMesas(): void {
-    const gfx = this.add.graphics();
-
     for (const m of ZONA_MESAS.mesas) {
-      // 4 sillas alrededor
       const dist = m.radio + 9;
       const offsets = [
         [0, -dist],
@@ -875,16 +884,10 @@ export class EscenaPrincipal extends Phaser.Scene {
         [-dist, 0],
         [dist, 0],
       ];
-      gfx.fillStyle(COLORES_ESCENA.silla, 1);
       for (const [ox, oy] of offsets) {
-        gfx.fillCircle(m.x + ox, m.y + oy, 7);
+        this.add.image(m.x + ox, m.y + oy, 'mueble_silla');
       }
-
-      // Mesa redonda
-      gfx.fillStyle(COLORES_ESCENA.mesa, 1);
-      gfx.fillCircle(m.x, m.y, m.radio);
-      gfx.lineStyle(2, 0x6f4e37, 1);
-      gfx.strokeCircle(m.x, m.y, m.radio);
+      this.add.image(m.x, m.y, 'mueble_mesa');
     }
 
     this.add.text(95, 448, '🍽️ COMEDOR', {
@@ -895,34 +898,13 @@ export class EscenaPrincipal extends Phaser.Scene {
     }).setOrigin(0.5);
   }
 
-  /** Dibuja el mobiliario de la Oficina */
+  /** Dibuja el mobiliario de la Oficina en pixel art */
   private dibujarOficina(): void {
-    const gfx = this.add.graphics();
     const esc = POSICIONES_INTERIOR.escritorioOficina;
+    this.add.image(esc.x + esc.ancho / 2, esc.y + esc.alto / 2, 'mueble_escritorio');
+    this.add.image(esc.x + esc.ancho / 2, esc.y + esc.alto + 18, 'mueble_silla_oficina');
 
-    // Escritorio
-    gfx.fillStyle(COLORES_ESCENA.escritorio, 1);
-    gfx.fillRoundedRect(esc.x, esc.y, esc.ancho, esc.alto, 6);
-    gfx.lineStyle(2, 0x4a3525, 1);
-    gfx.strokeRoundedRect(esc.x, esc.y, esc.ancho, esc.alto, 6);
-
-    // Monitor y papeles sobre escritorio
-    gfx.fillStyle(0x1e272e, 1);
-    gfx.fillRect(esc.x + 42, esc.y + 10, 46, 12);
-    gfx.fillStyle(0x3498db, 0.8);
-    gfx.fillRect(esc.x + 45, esc.y + 12, 40, 4);
-    gfx.fillStyle(0xecf0f1, 0.9);
-    gfx.fillRect(esc.x + 15, esc.y + 18, 18, 24);
-
-    // Silla de oficina
-    gfx.fillStyle(0x2c3e50, 1);
-    gfx.fillCircle(esc.x + esc.ancho / 2, esc.y + esc.alto + 18, 14);
-
-    // Archivador
     const ofi = ESTACIONES_CONFIG.oficina;
-    gfx.fillStyle(0x576574, 1);
-    gfx.fillRect(ofi.x + 225, ofi.y + 20, 44, 38);
-
     this.crearEtiquetaZona(ofi.x + ofi.ancho / 2, ofi.y + 210, ofi.titulo, ofi.subtitulo, '#54a0ff');
   }
 

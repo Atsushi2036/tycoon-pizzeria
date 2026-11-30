@@ -107,6 +107,8 @@ class AplicacionJuego {
       width: ANCHO_JUEGO,
       height: ALTO_JUEGO,
       backgroundColor: '#121420',
+      pixelArt: true,
+      roundPixels: true,
       scale: {
         mode: Phaser.Scale.FIT,
         autoCenter: Phaser.Scale.CENTER_BOTH,
