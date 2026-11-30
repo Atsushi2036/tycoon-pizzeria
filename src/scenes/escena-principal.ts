@@ -944,7 +944,8 @@ export class EscenaPrincipal extends Phaser.Scene {
     const zona = this.add.zone(cfg.x + cfg.ancho / 2, cfg.y + cfg.alto / 2, cfg.ancho, cfg.alto);
     zona.setInteractive({ useHandCursor: true });
 
-    zona.on('pointerover', () => {
+    zona.on('pointerover', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.wasTouch) return;
       this.tweens.add({
         targets: bordeHover,
         alpha: 1,
@@ -960,7 +961,13 @@ export class EscenaPrincipal extends Phaser.Scene {
       });
     });
 
-    zona.on('pointerdown', () => {
+    zona.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.wasTouch) {
+        bordeHover.setAlpha(0.85);
+        this.time.delayedCall(140, () => {
+          bordeHover.setAlpha(0);
+        });
+      }
       this.alSeleccionarEstacion(cfg.id);
     });
   }

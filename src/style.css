@@ -18,21 +18,26 @@
   user-select: none;
 }
 
+html,
 body {
+  width: 100vw;
+  height: 100dvh;
   background-color: var(--bg-dark);
   font-family: var(--font-family);
   color: var(--text-main);
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 100vh;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #app {
   position: relative;
-  width: min(100vw, 150vh);
-  height: min(100vh, 66.6667vw);
+  width: min(100vw, 150dvh);
+  height: min(100dvh, 66.6667vw);
   max-width: 960px;
   max-height: 640px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
@@ -48,6 +53,11 @@ body {
   top: 0;
   left: 0;
   z-index: 1;
+}
+
+#game-container canvas {
+  touch-action: none;
+  display: block;
 }
 
 /* ─── HUD SUPERIOR ─── */
@@ -207,6 +217,9 @@ body {
 .panel-body {
   padding: 16px 18px;
   overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -526,6 +539,9 @@ body {
   margin-top: 8px;
   max-height: 130px;
   overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -641,6 +657,9 @@ body {
   padding: 10px 12px;
   z-index: 30;
   overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.75);
@@ -974,5 +993,304 @@ input:focus-visible,
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ─── BARRA MÓVIL DE ESTACIONES (solo portrait) ─── */
+#mobile-station-bar {
+  display: none;
+}
+
+/* Teléfonos en vertical (portrait) */
+@media (max-width: 720px) and (orientation: portrait) {
+  #app {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  #hud-container {
+    order: 1;
+    position: relative;
+    top: auto;
+    left: auto;
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 8px;
+    padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+  }
+
+  #hud-container .hud-item {
+    flex: 1 1 22%;
+    min-width: 72px;
+  }
+
+  #hud-container .hud-value {
+    font-size: 13px;
+  }
+
+  #hud-container .hud-delta {
+    display: none;
+  }
+
+  #hud-container .hud-actions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  #hud-container #btn-abrir-pizzeria {
+    flex: 1;
+    text-align: center;
+  }
+
+  .hud-btn-text {
+    display: none;
+  }
+
+  #playback-bar {
+    order: 2;
+    position: relative;
+    top: auto;
+    left: auto;
+    transform: none;
+    width: 100%;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    padding: 6px 10px;
+    box-shadow: none;
+  }
+
+  #game-container {
+    order: 3;
+    position: relative;
+    top: auto;
+    left: auto;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    height: auto;
+  }
+
+  #tutorial-assistant {
+    order: 4;
+    position: relative;
+    bottom: auto;
+    right: auto;
+    width: 100%;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding: 8px 12px;
+    box-shadow: none;
+  }
+
+  #mobile-station-bar {
+    order: 5;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+    background: rgba(15, 18, 32, 0.96);
+    border-top: 2px solid var(--panel-border);
+    z-index: 12;
+  }
+
+  #mobile-station-bar.hidden {
+    display: none;
+  }
+
+  .mobile-station-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 48px;
+    padding: 4px 2px;
+    border-radius: 8px;
+    background: #232a42;
+    border: 1px solid var(--panel-border);
+    color: #f1f2f6;
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .mobile-station-btn:active:not(:disabled) {
+    background: #313b5c;
+  }
+
+  .mobile-station-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .mobile-station-btn.tut-highlight {
+    border: 2px solid var(--accent-gold);
+    box-shadow: 0 0 10px rgba(247, 183, 49, 0.55);
+  }
+
+  .msb-icon {
+    font-size: 16px;
+    line-height: 1;
+  }
+
+  .msb-label {
+    font-size: 10px;
+    line-height: 1.1;
+  }
+
+  .modal-overlay {
+    position: fixed;
+    inset: 0;
+    top: 0;
+    height: 100dvh;
+    padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom));
+  }
+
+  .panel-card {
+    width: 100%;
+    max-height: 100%;
+  }
+
+  .item-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .item-controls {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .btn-mini {
+    min-height: 38px;
+    padding: 7px 11px;
+    font-size: 13px;
+  }
+
+  .price-input {
+    font-size: 16px;
+    min-height: 38px;
+    width: 72px;
+  }
+
+  #toast {
+    bottom: 72px;
+    max-width: 92vw;
+    text-align: center;
+  }
+}
+
+/* Teléfonos en horizontal (landscape de poca altura) */
+@media (max-height: 520px) and (orientation: landscape) {
+  #app {
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  #hud-container {
+    height: 44px;
+    padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+
+  .hud-label {
+    font-size: 9px;
+  }
+
+  .hud-value {
+    font-size: 13px;
+  }
+
+  .hud-delta {
+    display: none;
+  }
+
+  .hud-btn-text {
+    display: none;
+  }
+
+  .btn-action,
+  .btn-secondary {
+    padding: 5px 10px;
+    font-size: 12px;
+    min-height: 32px;
+  }
+
+  .modal-overlay {
+    top: 44px;
+    height: calc(100% - 44px);
+  }
+
+  .panel-card {
+    width: min(94%, 680px);
+    max-height: calc(100% - 10px);
+  }
+
+  .panel-header {
+    padding: 8px 14px;
+  }
+
+  .panel-body {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .btn-mini {
+    padding: 7px 10px;
+    min-height: 34px;
+    font-size: 12px;
+  }
+
+  .price-input {
+    font-size: 16px;
+    width: 68px;
+    min-height: 34px;
+  }
+
+  #playback-bar {
+    top: 46px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+
+  #tutorial-assistant {
+    bottom: 8px;
+    right: max(8px, env(safe-area-inset-right));
+    width: min(260px, 44vw);
+    padding: 7px 9px;
+  }
+
+  .tut-title {
+    font-size: 12px;
+  }
+
+  .tut-meta {
+    font-size: 11px;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn-action,
+  .btn-secondary,
+  .btn-mini,
+  .btn-vel,
+  .btn-skip,
+  .btn-close {
+    min-height: 34px;
   }
 }

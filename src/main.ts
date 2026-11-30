@@ -54,13 +54,16 @@ class AplicacionJuego {
 
   private iniciarUI(): void {
     this.nivelAnterior = this.motor.nivel;
+    const soporteFullscreen = Boolean(document.documentElement.requestFullscreen);
     this.hud = new GestorHUD(
       this.motor,
       () => this.manejarBotonPrincipal(),
       () => this.paneles.abrir('partida'),
       () => this.audio.alternarSilencio(),
       this.audio.estaSilenciado,
-      () => this.paneles.abrir('glosario')
+      () => this.paneles.abrir('glosario'),
+      soporteFullscreen ? () => this.alternarPantallaCompleta() : undefined,
+      (estacion) => this.seleccionarEstacion(estacion)
     );
 
     this.paneles = new GestorPaneles(
@@ -90,14 +93,46 @@ class AplicacionJuego {
       };
       const estacion = mapa[e.key];
       if (estacion) {
-        this.motor.evaluarProgresoTutorial(estacion);
-        this.paneles.abrir(estacion);
-        this.actualizarTutorial();
+        this.seleccionarEstacion(estacion);
       }
     });
 
     // Ocultar pantalla de carga inicial una vez montada la UI
     document.getElementById('loading-screen')?.remove();
+  }
+
+  private seleccionarEstacion(estacion: TipoEstacion): void {
+    if (this.paneles.estaAbierto()) {
+      return;
+    }
+    if (this.controladorReproduccion) {
+      Toast.mostrar('La pizzería está abierta. Espera el cierre o pulsa Saltar.');
+      return;
+    }
+    if (this.motor.fase === 'preparar') {
+      this.motor.evaluarProgresoTutorial(estacion);
+      this.paneles.abrir(estacion);
+      this.actualizarTutorial();
+    } else if (this.motor.fase === 'cerrar') {
+      Toast.mostrar('La jornada está cerrada. Revisa el resumen o inicia el día siguiente.');
+    }
+  }
+
+  private alternarPantallaCompleta(): void {
+    try {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    } catch {
+      // Ignorar si el navegador bloquea pantalla completa
+    }
+  }
+
+  private refrescarEscalaPhaser(): void {
+    if (!this.juegoPhaser?.scale) return;
+    this.juegoPhaser.scale.refresh();
   }
 
   private iniciarPhaser(): void {
@@ -109,6 +144,11 @@ class AplicacionJuego {
       backgroundColor: '#121420',
       pixelArt: true,
       roundPixels: true,
+      input: {
+        touch: {
+          capture: false,
+        },
+      },
       scale: {
         mode: Phaser.Scale.FIT,
         autoCenter: Phaser.Scale.CENTER_BOTH,
@@ -117,6 +157,15 @@ class AplicacionJuego {
     };
 
     this.juegoPhaser = new Phaser.Game(config);
+
+    // Recalcular escala del canvas al rotar teléfono o cambiar tamaño de visualViewport
+    const alRedimensionar = () => this.refrescarEscalaPhaser();
+    window.addEventListener('resize', alRedimensionar);
+    window.visualViewport?.addEventListener('resize', alRedimensionar);
+    window.addEventListener('orientationchange', () => {
+      this.refrescarEscalaPhaser();
+      window.setTimeout(() => this.refrescarEscalaPhaser(), 250);
+    });
 
     // Conectar eventos cuando la escena esté lista
     this.juegoPhaser.events.once('ready', () => {
@@ -130,17 +179,7 @@ class AplicacionJuego {
       });
       this.escena.scene.restart({
         alSeleccionarEstacion: (estacion: TipoEstacion) => {
-          if (this.controladorReproduccion) {
-            Toast.mostrar('La pizzería está abierta. Espera el cierre o pulsa Saltar.');
-            return;
-          }
-          if (this.motor.fase === 'preparar') {
-            this.motor.evaluarProgresoTutorial(estacion);
-            this.paneles.abrir(estacion);
-            this.actualizarTutorial();
-          } else if (this.motor.fase === 'cerrar') {
-            Toast.mostrar('La jornada está cerrada. Revisa el resumen o inicia el día siguiente.');
-          }
+          this.seleccionarEstacion(estacion);
         },
       });
     });
@@ -299,11 +338,11 @@ class AplicacionJuego {
   private actualizarTutorial(): void {
     if (!this.tutorial) return;
     const paso = this.tutorial.render(Boolean(this.controladorReproduccion));
+    const estacionObjetivo = this.controladorReproduccion ? null : (paso?.estacion ?? null);
     if (this.escena) {
-      this.escena.resaltarEstacionTutorial(
-        this.controladorReproduccion ? null : (paso?.estacion ?? null)
-      );
+      this.escena.resaltarEstacionTutorial(estacionObjetivo);
     }
+    this.hud.resaltarEstacionTutorial(estacionObjetivo);
   }
 
   private saltarTutorial(): void {

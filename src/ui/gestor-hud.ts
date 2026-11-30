@@ -9,17 +9,22 @@ export interface CallbacksReproduccionHUD {
   alSaltarDia: () => void;
 }
 
+export type EstacionMovil = 'bodega' | 'horno' | 'mostrador' | 'oficina';
+
 /**
- * Gestor del HUD superior y la barra de reproducción en vivo de la jornada.
+ * Gestor del HUD superior, barra de reproducción en vivo y barra móvil de estaciones.
  */
 export class GestorHUD {
   private motor: MotorJuego;
   private contenedor: HTMLElement;
   private barraReproduccion: HTMLElement;
+  private barraEstaciones: HTMLElement;
   private alAbrirPizzeria: () => void;
   private alGestionPartida: () => void;
   private alAlternarSilencio?: () => boolean;
   private alAbrirGlosario?: () => void;
+  private alAlternarPantallaCompleta?: () => void;
+  private alSeleccionarEstacion?: (estacion: EstacionMovil) => void;
   private silenciado = false;
   private enReproduccion = false;
   private barraInicializada = false;
@@ -31,13 +36,17 @@ export class GestorHUD {
     alGestionPartida: () => void,
     alAlternarSilencio?: () => boolean,
     silenciadoInicial = false,
-    alAbrirGlosario?: () => void
+    alAbrirGlosario?: () => void,
+    alAlternarPantallaCompleta?: () => void,
+    alSeleccionarEstacion?: (estacion: EstacionMovil) => void
   ) {
     this.motor = motor;
     this.alAbrirPizzeria = alAbrirPizzeria;
     this.alGestionPartida = alGestionPartida;
     this.alAlternarSilencio = alAlternarSilencio;
     this.alAbrirGlosario = alAbrirGlosario;
+    this.alAlternarPantallaCompleta = alAlternarPantallaCompleta;
+    this.alSeleccionarEstacion = alSeleccionarEstacion;
     this.silenciado = silenciadoInicial;
 
     const app = document.getElementById('app');
@@ -46,6 +55,8 @@ export class GestorHUD {
     this.contenedor.id = 'hud-container';
     this.contenedor.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.contenedor.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.contenedor.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.contenedor.addEventListener('touchend', (e) => e.stopPropagation());
     this.contenedor.addEventListener('click', (e) => e.stopPropagation());
     app?.appendChild(this.contenedor);
 
@@ -55,8 +66,49 @@ export class GestorHUD {
     this.barraReproduccion.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.barraReproduccion.addEventListener('mousedown', (e) => e.stopPropagation());
     this.barraReproduccion.addEventListener('mouseup', (e) => e.stopPropagation());
+    this.barraReproduccion.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.barraReproduccion.addEventListener('touchend', (e) => e.stopPropagation());
     this.barraReproduccion.addEventListener('click', (e) => e.stopPropagation());
     app?.appendChild(this.barraReproduccion);
+
+    this.barraEstaciones = document.createElement('nav');
+    this.barraEstaciones.id = 'mobile-station-bar';
+    this.barraEstaciones.setAttribute('aria-label', 'Estaciones de la pizzería');
+    this.barraEstaciones.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.barraEstaciones.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.barraEstaciones.addEventListener('mouseup', (e) => e.stopPropagation());
+    this.barraEstaciones.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.barraEstaciones.addEventListener('touchend', (e) => e.stopPropagation());
+    this.barraEstaciones.addEventListener('click', (e) => e.stopPropagation());
+
+    const estaciones: ReadonlyArray<{ id: EstacionMovil; icono: string; etiqueta: string }> = [
+      { id: 'bodega', icono: '📦', etiqueta: 'Bodega' },
+      { id: 'horno', icono: '🔥', etiqueta: 'Horno' },
+      { id: 'mostrador', icono: '🏪', etiqueta: 'Mostrador' },
+      { id: 'oficina', icono: '💼', etiqueta: 'Oficina' },
+    ];
+
+    this.barraEstaciones.innerHTML = estaciones
+      .map(
+        (est) =>
+          `<button type="button" class="mobile-station-btn" data-estacion="${est.id}">` +
+          `<span class="msb-icon">${est.icono}</span>` +
+          `<span class="msb-label">${est.etiqueta}</span>` +
+          `</button>`
+      )
+      .join('');
+
+    this.barraEstaciones.querySelectorAll('.mobile-station-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const est = (btn as HTMLElement).dataset.estacion as EstacionMovil | undefined;
+        if (est) {
+          this.alSeleccionarEstacion?.(est);
+        }
+      });
+    });
+
+    app?.appendChild(this.barraEstaciones);
 
     this.render();
   }
@@ -68,10 +120,20 @@ export class GestorHUD {
       this.barraReproduccion.innerHTML = '';
       this.barraInicializada = false;
       this.callbacksReproduccion = null;
+      this.barraEstaciones.classList.remove('hidden');
     } else {
       this.barraReproduccion.classList.remove('hidden');
+      this.barraEstaciones.classList.add('hidden');
     }
     this.render();
+  }
+
+  /** Resalta el botón de la estación activa del tutorial en móvil vertical */
+  resaltarEstacionTutorial(estacion: 'bodega' | 'horno' | 'mostrador' | null): void {
+    this.barraEstaciones.querySelectorAll('.mobile-station-btn').forEach((btn) => {
+      const id = (btn as HTMLElement).dataset.estacion;
+      btn.classList.toggle('tut-highlight', estacion !== null && id === estacion);
+    });
   }
 
   render(): void {
@@ -140,13 +202,18 @@ export class GestorHUD {
       <div class="hud-actions">
         <button id="btn-glosario" class="btn-secondary" title="Glosario económico" ${this.enReproduccion ? 'disabled' : ''}>📘</button>
         <button id="btn-silencio" class="btn-secondary" title="Silenciar / activar sonido">${this.silenciado ? '🔇' : '🔊'}</button>
-        <button id="btn-partida" class="btn-secondary" ${this.enReproduccion ? 'disabled' : ''}>💾 Partida</button>
+        ${this.alAlternarPantallaCompleta ? '<button id="btn-fullscreen" class="btn-secondary btn-fullscreen" title="Pantalla completa">⛶</button>' : ''}
+        <button id="btn-partida" class="btn-secondary" ${this.enReproduccion ? 'disabled' : ''}>💾<span class="hud-btn-text"> Partida</span></button>
         <button id="btn-abrir-pizzeria" class="btn-action" ${btnDisabled}>${btnTexto}</button>
       </div>
     `;
 
     document.getElementById('btn-glosario')?.addEventListener('click', () => {
       this.alAbrirGlosario?.();
+    });
+
+    document.getElementById('btn-fullscreen')?.addEventListener('click', () => {
+      this.alAlternarPantallaCompleta?.();
     });
 
     document.getElementById('btn-silencio')?.addEventListener('click', () => {
@@ -162,6 +229,11 @@ export class GestorHUD {
 
     document.getElementById('btn-partida')?.addEventListener('click', () => {
       this.alGestionPartida();
+    });
+
+    const deshabilitarEstaciones = this.enReproduccion || fase !== 'preparar';
+    this.barraEstaciones.querySelectorAll('.mobile-station-btn').forEach((btn) => {
+      (btn as HTMLButtonElement).disabled = deshabilitarEstaciones;
     });
   }
 

@@ -58,10 +58,12 @@ export class GestorPaneles {
     this.overlay.className = 'modal-overlay hidden';
     document.getElementById('app')?.appendChild(this.overlay);
 
-    // Evitar que cualquier clic dentro del overlay se propague hacia Phaser
+    // Evitar que cualquier clic o toque dentro del overlay se propague hacia Phaser
     this.overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.overlay.addEventListener('mousedown', (e) => e.stopPropagation());
     this.overlay.addEventListener('mouseup', (e) => e.stopPropagation());
+    this.overlay.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.overlay.addEventListener('touchend', (e) => e.stopPropagation());
     this.overlay.addEventListener('click', (e) => {
       e.stopPropagation();
       const target = e.target as HTMLElement | null;
@@ -87,6 +89,10 @@ export class GestorPaneles {
         this.cerrar();
       }
     });
+  }
+
+  estaAbierto(): boolean {
+    return !this.overlay.classList.contains('hidden');
   }
 
   cerrar(): void {
@@ -366,7 +372,7 @@ export class GestorPaneles {
         </div>
         <div class="item-controls">
           <span>Bs</span>
-          <input type="number" class="price-input" data-id="${receta.id}" value="${precioActual}" min="${PRECIO_VENTA_MIN}" max="${PRECIO_VENTA_MAX}" step="1" />
+          <input type="number" inputmode="numeric" class="price-input" data-id="${receta.id}" value="${precioActual}" min="${PRECIO_VENTA_MIN}" max="${PRECIO_VENTA_MAX}" step="1" />
           <button class="btn-mini btn-guardar-precio" data-id="${receta.id}">Fijar</button>
         </div>
       `;

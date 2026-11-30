@@ -41,6 +41,8 @@ export class GestorDev {
       this.botonDiscreto.classList.add('hidden');
     }
     this.botonDiscreto.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.botonDiscreto.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.botonDiscreto.addEventListener('touchend', (e) => e.stopPropagation());
     this.botonDiscreto.addEventListener('click', (e) => {
       e.stopPropagation();
       this.alternar();
@@ -54,6 +56,8 @@ export class GestorDev {
     this.panel.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.panel.addEventListener('mousedown', (e) => e.stopPropagation());
     this.panel.addEventListener('mouseup', (e) => e.stopPropagation());
+    this.panel.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.panel.addEventListener('touchend', (e) => e.stopPropagation());
     this.panel.addEventListener('click', (e) => e.stopPropagation());
     app?.appendChild(this.panel);
 

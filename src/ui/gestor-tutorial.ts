@@ -19,10 +19,12 @@ export class GestorTutorial {
     this.contenedor.id = 'tutorial-assistant';
     this.contenedor.className = 'hidden';
 
-    // Evitar propagación de clics hacia el canvas de Phaser
+    // Evitar propagación de clics o toques hacia el canvas de Phaser
     this.contenedor.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.contenedor.addEventListener('mousedown', (e) => e.stopPropagation());
     this.contenedor.addEventListener('mouseup', (e) => e.stopPropagation());
+    this.contenedor.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.contenedor.addEventListener('touchend', (e) => e.stopPropagation());
     this.contenedor.addEventListener('click', (e) => e.stopPropagation());
 
     document.getElementById('app')?.appendChild(this.contenedor);
