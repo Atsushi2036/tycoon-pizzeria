@@ -10,6 +10,7 @@ export type TipoTransaccion =
   | 'produccion'
   | 'venta'
   | 'sueldo'
+  | 'gasto_fijo'
   | 'compra_mejora'
   | 'inicio_jornada';
 
@@ -42,12 +43,15 @@ export interface ResumenJornada {
   readonly ingresos: number;
   readonly costoInsumos: number;      // lo que se gastó en insumos durante PREPARAR
   readonly sueldos: number;
+  readonly gastosFijos: number;       // alquiler, luz y gas del local
   readonly costoMejoras: number;      // mejoras compradas durante PREPARAR
-  readonly ganancia: number;          // ingresos - costoInsumos - sueldos - costoMejoras
+  readonly ganancia: number;          // ingresos - costoInsumos - sueldos - gastosFijos - costoMejoras
   readonly capitalFinal: number;
+  readonly pizzasDescartadas: number; // pizzas horneadas sobrantes descartadas al cierre
   readonly ventas: readonly ResultadoVentaPizza[];
   readonly mensajesEducativos: readonly string[];
   readonly quiebra: boolean;
+  readonly eventosLineaTiempo?: readonly EventoCliente[];
 }
 
 /** Resultado de una operación validada */
@@ -98,6 +102,8 @@ export interface EstadoJuego {
   semillaPartida: number;                      // semilla PRNG para línea de tiempo
   historialDiario: RegistroDiario[];           // registro acotado por día
   tutorialProgreso: number;                    // máscara de bits del tutorial
+  ultimoResumen?: ResumenJornada | null;       // resumen pendiente en fase 'cerrar'
+  victoriaMostrada?: boolean;                  // evita repetir banner/mensaje cada día
   version: number;                             // para validar al importar
 }
 

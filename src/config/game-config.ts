@@ -112,12 +112,21 @@ export const PREFERENCIA_PIZZA: Readonly<Record<string, number>> = {
 };
 
 /**
- * Factor de precio: clamp(1 - 1.5 * (precio / precioRef - 1), 0, 1.5)
+ * Factor de precio: clamp(1 - 2.0 * (precio / precioRef - 1), 0, 1.5)
  * Estos son los coeficientes de la fórmula.
  */
-export const PRECIO_FACTOR_COEF = 1.5;
+export const PRECIO_FACTOR_COEF = 2.0;
 export const PRECIO_FACTOR_MIN = 0;
 export const PRECIO_FACTOR_MAX = 1.5;
+
+/** Variabilidad determinista de la demanda diaria (±15% alrededor de la esperada) */
+export const VARIABILIDAD_DEMANDA = 0.15;
+
+/** Gastos fijos diarios del local (alquiler, luz y gas) según nivel (índice = nivel - 1) */
+export const GASTO_FIJO_POR_NIVEL: readonly number[] = [50, 85, 120, 160, 200];
+
+/** Crecimiento orgánico de demanda por reputación/reconocimiento según el nivel del local */
+export const FACTOR_NIVEL_DEMANDA: readonly number[] = [1.0, 1.15, 1.35, 1.55, 1.75];
 
 // ─── MEJORAS ───
 export interface Mejora {
@@ -170,6 +179,22 @@ export const MEJORAS: readonly Mejora[] = [
     nivelRequerido: 3,
     bit: 4,
   },
+  {
+    id: 'salon_comedor',
+    nombre: 'Salón comedor renovado',
+    descripcion: '+15% demanda diaria',
+    costo: 1800,
+    nivelRequerido: 3,
+    bit: 5,
+  },
+  {
+    id: 'reparto_delivery',
+    nombre: 'Servicio de Delivery',
+    descripcion: '+25% demanda y +15 clientes de atención',
+    costo: 3200,
+    nivelRequerido: 4,
+    bit: 6,
+  },
 ] as const;
 
 /** Efecto numérico de cada mejora (para cálculos en /core) */
@@ -179,7 +204,65 @@ export const MEJORA_EFECTOS = {
   batidora_industrial: { descuentoInsumos: 0.10, insumosAfectados: ['masa', 'salsa', 'queso'] },
   caja_moderna: { atencionExtra: 10 },
   horno_industrial: { produccionExtra: 40 },
+  salon_comedor: { bonusDemanda: 0.15 },
+  reparto_delivery: { bonusDemanda: 0.25, atencionExtra: 15 },
 } as const;
+
+// ─── EVENTOS CONTEXTUALES (BOLIVIA) ───
+export interface EventoDiaConfig {
+  readonly id: string;
+  readonly icono: string;
+  readonly titulo: string;
+  readonly descripcion: string;
+  readonly factorDemanda?: number;
+  readonly insumoAfectado?: InsumoId;
+  readonly factorCostoInsumo?: number;
+}
+
+/** Día a partir del cual pueden aparecer eventos contextuales */
+export const DIA_INICIO_EVENTOS = 3;
+
+/** Probabilidad de que ocurra un evento en un día >= DIA_INICIO_EVENTOS */
+export const PROBABILIDAD_EVENTO_DIA = 0.35;
+
+export const EVENTOS_DIA: readonly EventoDiaConfig[] = [
+  {
+    id: 'carnaval',
+    icono: '🎭',
+    titulo: 'Entrada Folklórica / Feriado',
+    descripcion: 'Gran movimiento en la ciudad: +35% de demanda hoy.',
+    factorDemanda: 1.35,
+  },
+  {
+    id: 'partido_verde',
+    icono: '⚽',
+    titulo: 'Partido de la Verde',
+    descripcion: 'Familias y amigos piden pizza para ver el partido: +25% de demanda.',
+    factorDemanda: 1.25,
+  },
+  {
+    id: 'bloqueo_carretera',
+    icono: '🚧',
+    titulo: 'Bloqueo en carretera',
+    descripcion: 'Escasez temporal de lácteos: el Queso cuesta +40% hoy.',
+    insumoAfectado: 'queso',
+    factorCostoInsumo: 1.4,
+  },
+  {
+    id: 'lluvia_fuerte',
+    icono: '🌧️',
+    titulo: 'Tarde lluviosa',
+    descripcion: 'Menos gente sale a la calle: −20% de demanda hoy.',
+    factorDemanda: 0.8,
+  },
+  {
+    id: 'feria_barrio',
+    icono: '🎪',
+    titulo: 'Feria del barrio',
+    descripcion: 'Afluencia extra en tu zona: +20% de demanda hoy.',
+    factorDemanda: 1.2,
+  },
+] as const;
 
 // ─── NIVELES ───
 export interface NivelConfig {
@@ -280,5 +363,6 @@ export const TUTORIAL_BIT_COMPLETADO = 4;
 
 // ─── GUARDADO ───
 export const SAVE_KEY = 'pizzeria_tycoon_save';
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
+export const AUDIO_MUTE_KEY = 'pizzeria_tycoon_mute';
 

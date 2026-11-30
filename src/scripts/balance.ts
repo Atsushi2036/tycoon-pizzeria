@@ -7,14 +7,17 @@
 
 import { MotorJuego } from '../core/motor-juego';
 import { mulberry32 } from '../core/prng';
-import { RECETAS, MEJORAS, INSUMO_IDS, PRECIO_VENTA_MIN, PRECIO_VENTA_MAX } from '../config/game-config';
+import { RECETAS, MEJORAS, PRECIO_VENTA_MIN, PRECIO_VENTA_MAX } from '../config/game-config';
 
 type EstrategiaId =
   | 'precios_bajos'
   | 'precios_altos'
   | 'sin_contratar'
   | 'todo_en_mejoras'
-  | 'equilibrada';
+  | 'equilibrada'
+  | 'sobrecontratar'
+  | 'sobreproducir'
+  | 'pasiva';
 
 interface ResultadoPartida {
   quebro: boolean;
@@ -72,7 +75,11 @@ function simularPartida(estrategia: EstrategiaId, semilla: number): ResultadoPar
     }
 
     // 3. Contratar personal según estrategia
-    if (estrategia !== 'sin_contratar') {
+    if (estrategia === 'sobrecontratar') {
+      // Contrata todo el personal que permite su nivel sin mirar ventas ni colchón
+      motor.contratarEmpleado('cocinero');
+      motor.contratarEmpleado('cajero');
+    } else if (estrategia !== 'sin_contratar' && estrategia !== 'pasiva') {
       const demandaTotal = RECETAS.reduce((s, r) => s + motor.calcularDemanda(r.id), 0);
       const colchon = estrategia === 'todo_en_mejoras' ? 600 : 350;
 
@@ -86,33 +93,19 @@ function simularPartida(estrategia: EstrategiaId, semilla: number): ResultadoPar
 
     // 4. Planificar producción con ligera variabilidad humana (±12%)
     let capProdRestante = motor.obtenerCapacidadProduccion();
-    const factorRuido = 0.88 + rng() * 0.24;
+    const factorRuido = estrategia === 'sobreproducir' ? 1.8 : 0.88 + rng() * 0.24;
 
-    for (const r of RECETAS) {
-      if (capProdRestante <= 0) break;
-      const demanda = motor.calcularDemanda(r.id);
-      const stockActual = motor.obtenerPizzas(r.id);
-      const objetivo = Math.max(0, Math.round(demanda * factorRuido) - stockActual);
-      const aProducir = Math.min(objetivo, capProdRestante);
-      if (aProducir <= 0) continue;
+    if (estrategia !== 'pasiva') {
+      for (const r of RECETAS) {
+        if (capProdRestante <= 0) break;
+        const demanda = motor.calcularDemanda(r.id);
+        const stockActual = motor.obtenerPizzas(r.id);
+        const objetivo = Math.max(0, Math.round(demanda * factorRuido) - stockActual);
+        const aProducir = Math.min(objetivo, capProdRestante);
+        if (aProducir <= 0) continue;
 
-      // Comprar los insumos faltantes para estas pizzas
-      let puedeComprarTodos = true;
-      for (const [insId, cantPorPizza] of Object.entries(r.insumos)) {
-        const req = cantPorPizza * aProducir;
-        const disp = motor.obtenerInsumo(insId);
-        if (disp < req) {
-          const resCompra = motor.comprarInsumo(insId as (typeof INSUMO_IDS)[number], req - disp);
-          if (!resCompra.exito) {
-            puedeComprarTodos = false;
-            break;
-          }
-        }
-      }
-
-      if (puedeComprarTodos) {
-        const resProd = motor.producirPizza(r.id, aProducir);
-        if (resProd.exito) {
+        const res = motor.comprarYProducirPizza(r.id, aProducir);
+        if (res.exito) {
           capProdRestante -= aProducir;
         }
       }
@@ -169,6 +162,9 @@ function ejecutarBalance(): void {
     'sin_contratar',
     'todo_en_mejoras',
     'equilibrada',
+    'sobrecontratar',
+    'sobreproducir',
+    'pasiva',
   ];
 
   console.log(`\n=== SIMULACIÓN DE BALANCE (${PARTIDAS_POR_ESTRATEGIA} partidas × ${estrategias.length} estrategias, máx ${MAX_DIAS_SIMULACION} días) ===\n`);
@@ -197,8 +193,8 @@ function ejecutarBalance(): void {
     if (d5.length === 0 && est === 'equilibrada') {
       alertas.push(`- "${est}" nunca alcanzó Nivel 5 en ${MAX_DIAS_SIMULACION} días.`);
     }
-    if (quiebras === 0 && est === 'precios_altos') {
-      alertas.push(`- "${est}" no tuvo ninguna quiebra; quizá el castigo de precio (PRECIO_FACTOR_COEF=1.5) es suave.`);
+    if (quiebras === 0 && est === 'pasiva') {
+      alertas.push(`- "${est}" no tuvo ninguna quiebra; los gastos fijos podrían ser demasiado bajos.`);
     }
     if (d5.length === PARTIDAS_POR_ESTRATEGIA && d5.reduce((a, b) => a + b, 0) / d5.length < 10) {
       alertas.push(`- "${est}" gana demasiado rápido (< 10 días promedio a Nivel 5).`);

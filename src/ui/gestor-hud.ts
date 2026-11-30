@@ -1,6 +1,7 @@
 import type { MotorJuego } from '../core/motor-juego';
 import type { ControladorReproduccion, VelocidadReproduccion } from '../core/controlador-reproduccion';
-import { VELOCIDADES_REPRODUCCION } from '../config/game-config';
+import { CAPITAL_INICIAL, VELOCIDADES_REPRODUCCION } from '../config/game-config';
+import { formatearBs } from './formato';
 
 export interface CallbacksReproduccionHUD {
   alAlternarPausa: () => void;
@@ -18,6 +19,7 @@ export class GestorHUD {
   private alAbrirPizzeria: () => void;
   private alGestionPartida: () => void;
   private alAlternarSilencio?: () => boolean;
+  private alAbrirGlosario?: () => void;
   private silenciado = false;
   private enReproduccion = false;
   private barraInicializada = false;
@@ -27,12 +29,16 @@ export class GestorHUD {
     motor: MotorJuego,
     alAbrirPizzeria: () => void,
     alGestionPartida: () => void,
-    alAlternarSilencio?: () => boolean
+    alAlternarSilencio?: () => boolean,
+    silenciadoInicial = false,
+    alAbrirGlosario?: () => void
   ) {
     this.motor = motor;
     this.alAbrirPizzeria = alAbrirPizzeria;
     this.alGestionPartida = alGestionPartida;
     this.alAlternarSilencio = alAlternarSilencio;
+    this.alAbrirGlosario = alAbrirGlosario;
+    this.silenciado = silenciadoInicial;
 
     const app = document.getElementById('app');
 
@@ -88,31 +94,60 @@ export class GestorHUD {
       btnTexto = '📊 Ver Resumen';
     }
 
+    const progreso = this.motor.obtenerProgresoNivel();
+    const historial = this.motor.obtenerHistorialDiario();
+    let deltaHtml = '';
+    if (historial.length > 0) {
+      const ultimo = historial[historial.length - 1];
+      const capPrevio = historial.length >= 2 ? historial[historial.length - 2].capitalFinal : CAPITAL_INICIAL;
+      const delta = Math.round((ultimo.capitalFinal - capPrevio) * 100) / 100;
+      const signo = delta >= 0 ? '+' : '';
+      const cls = delta >= 0 ? 'hud-delta-pos' : 'hud-delta-neg';
+      deltaHtml = `<span class="hud-delta ${cls}" title="Variación del último día cerrado">${signo}Bs ${formatearBs(delta)} últ. día</span>`;
+    }
+
+    const tituloNivel = progreso.siguienteNivel
+      ? `Meta Nivel ${progreso.siguienteNivel}: Bs ${formatearBs(progreso.actual)} / Bs ${formatearBs(progreso.meta)}`
+      : '¡Nivel máximo alcanzado!';
+
+    const evento = this.motor.obtenerEventoDia();
+    const eventoHtml = evento
+      ? `<span class="hud-evento" title="${evento.descripcion}">${evento.icono} ${evento.titulo}</span>`
+      : '';
+
     this.contenedor.innerHTML = `
       <div class="hud-item">
         <span class="hud-label">Capital</span>
-        <span class="hud-value hud-capital">Bs ${capital.toLocaleString('es-BO')}</span>
+        <span class="hud-value hud-capital">Bs ${formatearBs(capital)}</span>
+        ${deltaHtml}
       </div>
       <div class="hud-item">
         <span class="hud-label">Día ${dia}</span>
         <span class="hud-value">${nombreDia}</span>
+        ${eventoHtml}
       </div>
-      <div class="hud-item">
-        <span class="hud-label">Nivel</span>
+      <div class="hud-item" title="${tituloNivel}">
+        <span class="hud-label">Nivel ${progreso.siguienteNivel ? `(${progreso.porcentaje}%)` : '(MAX)'}</span>
         <span class="hud-value">⭐ ${nivel}</span>
+        <div class="hud-nivel-track"><div class="hud-nivel-fill" style="width:${progreso.porcentaje}%"></div></div>
       </div>
       <div class="hud-item">
         <span class="hud-label">Insumos / Pizzas</span>
         <span class="hud-value" style="font-size: 15px;">
-          📦 ${this.motor.obtenerTotalBodega()}/${this.motor.obtenerCapacidadBodega()} | 🍕 ${this.obtenerTotalPizzasTerminadas()}
+          📦 ${this.motor.obtenerTotalBodega()}/${this.motor.obtenerCapacidadBodega()} | 🍕 ${this.motor.obtenerTotalPizzasTerminadas()}
         </span>
       </div>
       <div class="hud-actions">
+        <button id="btn-glosario" class="btn-secondary" title="Glosario económico" ${this.enReproduccion ? 'disabled' : ''}>📘</button>
         <button id="btn-silencio" class="btn-secondary" title="Silenciar / activar sonido">${this.silenciado ? '🔇' : '🔊'}</button>
         <button id="btn-partida" class="btn-secondary" ${this.enReproduccion ? 'disabled' : ''}>💾 Partida</button>
         <button id="btn-abrir-pizzeria" class="btn-action" ${btnDisabled}>${btnTexto}</button>
       </div>
     `;
+
+    document.getElementById('btn-glosario')?.addEventListener('click', () => {
+      this.alAbrirGlosario?.();
+    });
 
     document.getElementById('btn-silencio')?.addEventListener('click', () => {
       if (this.alAlternarSilencio) {
@@ -155,7 +190,7 @@ export class GestorHUD {
     if (elHora) elHora.textContent = hora;
     if (elFill) elFill.style.width = `${progresoPct}%`;
     if (elVentas) elVentas.textContent = String(ctrl.ventasEnVivo);
-    if (elIngresos) elIngresos.textContent = String(ctrl.ingresosEnVivo);
+    if (elIngresos) elIngresos.textContent = formatearBs(ctrl.ingresosEnVivo);
     if (elPerdidos) elPerdidos.textContent = String(ctrl.perdidosEnVivo);
     if (btnPausa) btnPausa.textContent = ctrl.pausado ? '▶' : '⏸';
 
@@ -206,14 +241,5 @@ export class GestorHUD {
       e.stopPropagation();
       this.callbacksReproduccion?.alSaltarDia();
     });
-  }
-
-  private obtenerTotalPizzasTerminadas(): number {
-    let total = 0;
-    const inv = this.motor.obtenerInventarioPizzas();
-    for (const cant of inv.values()) {
-      total += cant;
-    }
-    return total;
   }
 }

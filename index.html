@@ -4,10 +4,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>🍕 Simulador Tycoon: Pizzería</title>
+  <title>🍕 Simulador Tycoon: Pizzería La Nonna</title>
+  <meta name="description" content="Simulador educativo de gestión empresarial: administra insumos, producción, precios, personal y mejoras en tu propia pizzería." />
+  <meta property="og:title" content="Simulador Tycoon: Pizzería La Nonna" />
+  <meta property="og:description" content="Aprende costos, márgenes, punto de equilibrio y toma de decisiones administrando tu pizzería." />
+  <meta property="og:type" content="website" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🍕</text></svg>" />
 </head>
 
 <body>
+  <div id="loading-screen" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#121420;color:#ecf0f1;font-family:'Segoe UI',sans-serif;z-index:9999;gap:10px;">
+    <div style="font-size:44px;">🍕</div>
+    <div style="font-size:18px;font-weight:700;color:#f7b731;">Cargando Pizzería La Nonna...</div>
+  </div>
+  <noscript>
+    <div style="padding:24px;text-align:center;color:#fff;background:#121420;font-family:sans-serif;">
+      Necesitas habilitar JavaScript para jugar Simulador Tycoon: Pizzería La Nonna.
+    </div>
+  </noscript>
   <div id="app"></div>
   <script type="module" src="/src/main.ts"></script>
 </body>

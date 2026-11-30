@@ -25,8 +25,14 @@ import {
   PRECIO_FACTOR_COEF,
   PRECIO_FACTOR_MIN,
   PRECIO_FACTOR_MAX,
+  VARIABILIDAD_DEMANDA,
+  GASTO_FIJO_POR_NIVEL,
+  FACTOR_NIVEL_DEMANDA,
   MEJORAS,
   MEJORA_EFECTOS,
+  EVENTOS_DIA,
+  DIA_INICIO_EVENTOS,
+  PROBABILIDAD_EVENTO_DIA,
   NIVELES,
   NIVEL_VICTORIA,
   HISTORIAL_TAMANO,
@@ -34,22 +40,31 @@ import {
   TUTORIAL_PASOS,
   TUTORIAL_BIT_COMPLETADO,
   SAVE_VERSION,
+  type EventoDiaConfig,
   type InsumoId,
 } from '../config/game-config';
 
 import type {
   EstadoJuego,
+  EventoCliente,
   FaseJornada,
   RegistroDiario,
   ResultadoOperacion,
   ResultadoVentaPizza,
   ResumenJornada,
+  TipoEventoCliente,
   Transaccion,
 } from './tipos';
 
 import { BufferCircular } from './buffer-circular';
 import { activarBit, consultarBit } from './mascara-bits';
-import { generarSemillaPartida } from './prng';
+import { calcularSemillaDia, generarSemillaPartida, mulberry32 } from './prng';
+import { generarHoraLlegada } from './generador-linea-tiempo';
+
+/** Redondea un monto monetario en Bs a 2 decimales para evitar deriva binaria */
+function redondearBs(valor: number): number {
+  return Math.round(valor * 100) / 100;
+}
 
 /**
  * Clase principal del motor de juego.
@@ -118,6 +133,12 @@ export class MotorJuego {
   /** Máscara de bits del progreso del tutorial */
   private _tutorialProgreso: number;
 
+  /** Último resumen de jornada (persiste en fase 'cerrar' ante recargas) */
+  private _ultimoResumen: ResumenJornada | null;
+
+  /** Indica si la celebración de victoria ya fue mostrada al jugador */
+  private _victoriaMostrada: boolean;
+
   constructor() {
     this._capital = CAPITAL_INICIAL;
     this._capitalMaxHistorico = CAPITAL_INICIAL;
@@ -136,6 +157,8 @@ export class MotorJuego {
     this._historial = new BufferCircular<Transaccion>(HISTORIAL_TAMANO);
     this._historialDiario = [];
     this._tutorialProgreso = 0;
+    this._ultimoResumen = null;
+    this._victoriaMostrada = false;
 
     // Inicializar inventarios a 0
     for (const id of INSUMO_IDS) {
@@ -169,6 +192,8 @@ export class MotorJuego {
   get produccionUsadaHoy(): number { return this._produccionUsadaHoy; }
   get semillaPartida(): number { return this._semillaPartida; }
   get tutorialProgreso(): number { return this._tutorialProgreso; }
+  get ultimoResumen(): ResumenJornada | null { return this._ultimoResumen; }
+  get victoriaMostrada(): boolean { return this._victoriaMostrada; }
 
   /** Nombre del día de la semana actual */
   get nombreDia(): string {
@@ -238,25 +263,160 @@ export class MotorJuego {
     if (consultarBit(this._mejorasCompradas, 3)) { // caja_moderna
       cap += MEJORA_EFECTOS.caja_moderna.atencionExtra;
     }
+    if (consultarBit(this._mejorasCompradas, 6)) { // reparto_delivery
+      cap += MEJORA_EFECTOS.reparto_delivery.atencionExtra;
+    }
     return cap;
   }
 
-  /** Obtiene el costo efectivo de un insumo (aplica descuentos de mejoras) */
+  /**
+   * Evento contextual determinista del día actual (solo a partir de DIA_INICIO_EVENTOS).
+   * Retorna null si es un día normal sin evento especial.
+   */
+  obtenerEventoDia(): EventoDiaConfig | null {
+    if (this._dia < DIA_INICIO_EVENTOS || EVENTOS_DIA.length === 0) {
+      return null;
+    }
+    const semillaEvento = calcularSemillaDia((this._semillaPartida ^ 0x5a5a5a5a) >>> 0, this._dia);
+    const rng = mulberry32(semillaEvento);
+    if (rng() >= PROBABILIDAD_EVENTO_DIA) {
+      return null;
+    }
+    const idx = Math.floor(rng() * EVENTOS_DIA.length);
+    return EVENTOS_DIA[idx] ?? null;
+  }
+
+  /** Obtiene el costo efectivo de un insumo (aplica descuentos de mejoras y eventos del día) */
   obtenerCostoInsumo(insumoId: string): number {
-    const base = INSUMOS[insumoId as InsumoId]?.costo ?? 0;
+    let costo: number = INSUMOS[insumoId as InsumoId]?.costo ?? 0;
     // Batidora industrial: -10% para masa, salsa y queso
     if (consultarBit(this._mejorasCompradas, 2)) { // batidora_industrial
       const afectados = MEJORA_EFECTOS.batidora_industrial.insumosAfectados as readonly string[];
       if (afectados.includes(insumoId)) {
-        return Math.round(base * (1 - MEJORA_EFECTOS.batidora_industrial.descuentoInsumos) * 100) / 100;
+        costo = redondearBs(costo * (1 - MEJORA_EFECTOS.batidora_industrial.descuentoInsumos));
       }
     }
-    return base;
+    // Evento contextual del día (ej. bloqueo en carretera encarece queso)
+    const evento = this.obtenerEventoDia();
+    if (evento && evento.insumoAfectado === insumoId && evento.factorCostoInsumo) {
+      costo = redondearBs(costo * evento.factorCostoInsumo);
+    }
+    return costo;
   }
 
   /** Consulta si una mejora está comprada */
   tieneMejora(bit: number): boolean {
     return consultarBit(this._mejorasCompradas, bit);
+  }
+
+  // ─── Métricas didácticas y financieras ───
+
+  /** Costo variable unitario actual de fabricar una pizza (considerando descuentos) */
+  obtenerCostoUnitarioPizza(pizzaId: string): number {
+    const receta = RECETAS.find(r => r.id === pizzaId);
+    if (!receta) return 0;
+    let total = 0;
+    for (const [insumoId, cant] of Object.entries(receta.insumos)) {
+      total += this.obtenerCostoInsumo(insumoId) * cant;
+    }
+    return redondearBs(total);
+  }
+
+  /** Margen unitario en Bs y porcentaje para una pizza a su precio actual (o uno dado) */
+  obtenerMargenUnitarioPizza(
+    pizzaId: string,
+    precioOpcional?: number
+  ): { margenBs: number; margenPct: number } {
+    const precio = precioOpcional ?? this.obtenerPrecioVenta(pizzaId);
+    const costo = this.obtenerCostoUnitarioPizza(pizzaId);
+    const margenBs = redondearBs(precio - costo);
+    const margenPct = precio > 0 ? Math.round((margenBs / precio) * 100) : 0;
+    return { margenBs, margenPct };
+  }
+
+  /** Total de sueldos diarios comprometidos con la plantilla actual */
+  obtenerSueldosDiariosComprometidos(): number {
+    let total = 0;
+    for (const tipo of TIPOS_EMPLEADO) {
+      total += this.obtenerEmpleados(tipo.id) * tipo.sueldoDiario;
+    }
+    return redondearBs(total);
+  }
+
+  /** Gasto fijo diario del local (alquiler, luz y gas) según el nivel actual */
+  obtenerGastoFijoDiario(): number {
+    const idx = Math.max(0, Math.min(this._nivel - 1, GASTO_FIJO_POR_NIVEL.length - 1));
+    return GASTO_FIJO_POR_NIVEL[idx];
+  }
+
+  /**
+   * Punto de equilibrio aproximado (en pizzas/día) para cubrir sueldos + gastos fijos del local,
+   * usando el margen promedio ponderado según la preferencia de los clientes.
+   */
+  obtenerPuntoEquilibrioPizzas(): number {
+    const costosFijos = redondearBs(this.obtenerSueldosDiariosComprometidos() + this.obtenerGastoFijoDiario());
+    if (costosFijos <= 0) return 0;
+
+    let margenPonderado = 0;
+    for (const receta of RECETAS) {
+      const pref = PREFERENCIA_PIZZA[receta.id] ?? 0;
+      const { margenBs } = this.obtenerMargenUnitarioPizza(receta.id);
+      margenPonderado += pref * margenBs;
+    }
+
+    if (margenPonderado <= 0) return Infinity;
+    return Math.ceil(costosFijos / margenPonderado);
+  }
+
+  /** Progreso del capital máximo histórico hacia el siguiente nivel */
+  obtenerProgresoNivel(): {
+    actual: number;
+    meta: number;
+    porcentaje: number;
+    siguienteNivel: number | null;
+  } {
+    const siguiente = NIVELES.find(n => n.nivel === this._nivel + 1) ?? null;
+    if (!siguiente) {
+      const ultimo = NIVELES[NIVELES.length - 1];
+      return {
+        actual: this._capitalMaxHistorico,
+        meta: ultimo.capitalRequerido,
+        porcentaje: 100,
+        siguienteNivel: null,
+      };
+    }
+    const actualCfg = NIVELES.find(n => n.nivel === this._nivel) ?? NIVELES[0];
+    const base = actualCfg.capitalRequerido;
+    const rango = Math.max(1, siguiente.capitalRequerido - base);
+    const pct = Math.max(0, Math.min(100, Math.round(((this._capitalMaxHistorico - base) / rango) * 100)));
+    return {
+      actual: this._capitalMaxHistorico,
+      meta: siguiente.capitalRequerido,
+      porcentaje: pct,
+      siguienteNivel: siguiente.nivel,
+    };
+  }
+
+  /** Total de pizzas listas para la venta en inventario */
+  obtenerTotalPizzasTerminadas(): number {
+    let total = 0;
+    for (const cant of this._inventarioPizzas.values()) {
+      total += cant;
+    }
+    return total;
+  }
+
+  /** Máximo de pizzas de un tipo que pueden producirse ahora con insumos actuales y capacidad restante */
+  obtenerMaxProducible(pizzaId: string): number {
+    const receta = RECETAS.find(r => r.id === pizzaId);
+    if (!receta) return 0;
+    let maxPorInsumos = Infinity;
+    for (const [insumoId, cantReq] of Object.entries(receta.insumos)) {
+      const disp = this.obtenerInsumo(insumoId);
+      maxPorInsumos = Math.min(maxPorInsumos, Math.floor(disp / cantReq));
+    }
+    const capRestante = Math.max(0, this.obtenerCapacidadProduccion() - this._produccionUsadaHoy);
+    return Math.max(0, Math.min(maxPorInsumos, capRestante));
   }
 
   // ─── Tutorial (máscara de bits) ───
@@ -357,15 +517,15 @@ export class MotorJuego {
     if (this._fase !== 'preparar') {
       return { exito: false, mensaje: 'Solo puedes comprar insumos en la fase de preparación.' };
     }
-    if (cantidad <= 0) {
-      return { exito: false, mensaje: 'La cantidad debe ser mayor a 0.' };
+    if (!Number.isInteger(cantidad) || cantidad <= 0) {
+      return { exito: false, mensaje: 'La cantidad debe ser un número entero mayor a 0.' };
     }
     if (!(insumoId in INSUMOS)) {
       return { exito: false, mensaje: `Insumo "${insumoId}" no existe.` };
     }
 
     const costoUnitario = this.obtenerCostoInsumo(insumoId);
-    const costoTotal = costoUnitario * cantidad;
+    const costoTotal = redondearBs(costoUnitario * cantidad);
 
     if (costoTotal > this._capital) {
       return { exito: false, mensaje: `Saldo insuficiente. Necesitas Bs ${costoTotal} y tienes Bs ${this._capital}.` };
@@ -377,9 +537,9 @@ export class MotorJuego {
     }
 
     // Operación atómica: descontar dinero y agregar insumos
-    this._capital -= costoTotal;
+    this._capital = redondearBs(this._capital - costoTotal);
     this._inventarioInsumos.set(insumoId, this.obtenerInsumo(insumoId) + cantidad);
-    this._costoInsumosHoy += costoTotal;
+    this._costoInsumosHoy = redondearBs(this._costoInsumosHoy + costoTotal);
 
     // Registrar en historial
     this._registrarTransaccion({
@@ -402,8 +562,8 @@ export class MotorJuego {
     if (this._fase !== 'preparar') {
       return { exito: false, mensaje: 'Solo puedes producir pizzas en la fase de preparación.' };
     }
-    if (cantidad <= 0) {
-      return { exito: false, mensaje: 'La cantidad debe ser mayor a 0.' };
+    if (!Number.isInteger(cantidad) || cantidad <= 0) {
+      return { exito: false, mensaje: 'La cantidad debe ser un número entero mayor a 0.' };
     }
 
     const receta = RECETAS.find(r => r.id === pizzaId);
@@ -446,6 +606,82 @@ export class MotorJuego {
   }
 
   /**
+   * Compra únicamente los insumos faltantes para producir `cantidad` pizzas de `pizzaId`
+   * y las produce inmediatamente. Validación atómica: si falta saldo, espacio o capacidad,
+   * no se descuenta ni compra nada.
+   */
+  comprarYProducirPizza(pizzaId: string, cantidad: number): ResultadoOperacion {
+    if (this._fase !== 'preparar') {
+      return { exito: false, mensaje: 'Solo puedes producir pizzas en la fase de preparación.' };
+    }
+    if (!Number.isInteger(cantidad) || cantidad <= 0) {
+      return { exito: false, mensaje: 'La cantidad debe ser un número entero mayor a 0.' };
+    }
+
+    const receta = RECETAS.find(r => r.id === pizzaId);
+    if (!receta) {
+      return { exito: false, mensaje: `Pizza "${pizzaId}" no existe.` };
+    }
+
+    const capacidadRestante = this.obtenerCapacidadProduccion() - this._produccionUsadaHoy;
+    if (cantidad > capacidadRestante) {
+      return {
+        exito: false,
+        mensaje: `Capacidad de producción insuficiente. Puedes producir ${capacidadRestante} pizzas más hoy.`,
+      };
+    }
+
+    // Calcular faltantes, costo total y espacio requerido en bodega
+    const faltantes: Array<{ insumoId: string; cantidad: number; costoUnitario: number }> = [];
+    let costoTotalFaltantes = 0;
+    let unidadesAComprar = 0;
+
+    for (const [insumoId, cantPorPizza] of Object.entries(receta.insumos)) {
+      const necesario = cantPorPizza * cantidad;
+      const disponible = this.obtenerInsumo(insumoId);
+      if (disponible < necesario) {
+        const falta = necesario - disponible;
+        const costoUnitario = this.obtenerCostoInsumo(insumoId);
+        faltantes.push({ insumoId, cantidad: falta, costoUnitario });
+        costoTotalFaltantes = redondearBs(costoTotalFaltantes + falta * costoUnitario);
+        unidadesAComprar += falta;
+      }
+    }
+
+    if (costoTotalFaltantes > this._capital) {
+      return {
+        exito: false,
+        mensaje: `Saldo insuficiente. Necesitas Bs ${costoTotalFaltantes} en insumos faltantes y tienes Bs ${this._capital}.`,
+      };
+    }
+
+    const espacioDisponible = this.obtenerCapacidadBodega() - this.obtenerTotalBodega();
+    if (unidadesAComprar > espacioDisponible) {
+      return {
+        exito: false,
+        mensaje: `Sin espacio en bodega para los insumos faltantes (necesitas ${unidadesAComprar}, disponible: ${espacioDisponible}).`,
+      };
+    }
+
+    // Ejecutar compras faltantes y luego producción
+    for (const item of faltantes) {
+      const resCompra = this.comprarInsumo(item.insumoId, item.cantidad);
+      if (!resCompra.exito) return resCompra;
+    }
+
+    const resProd = this.producirPizza(pizzaId, cantidad);
+    if (!resProd.exito) return resProd;
+
+    if (costoTotalFaltantes > 0) {
+      return {
+        exito: true,
+        mensaje: `Compraste insumos faltantes (Bs ${costoTotalFaltantes}) y produjiste ${cantidad}× ${receta.nombre}.`,
+      };
+    }
+    return resProd;
+  }
+
+  /**
    * Fija el precio de venta de una pizza.
    * Valida: rango permitido.
    */
@@ -459,8 +695,8 @@ export class MotorJuego {
       return { exito: false, mensaje: `Pizza "${pizzaId}" no existe.` };
     }
 
-    if (precio < PRECIO_VENTA_MIN || precio > PRECIO_VENTA_MAX) {
-      return { exito: false, mensaje: `El precio debe estar entre Bs ${PRECIO_VENTA_MIN} y Bs ${PRECIO_VENTA_MAX}.` };
+    if (!Number.isFinite(precio) || !Number.isInteger(precio) || precio < PRECIO_VENTA_MIN || precio > PRECIO_VENTA_MAX) {
+      return { exito: false, mensaje: `El precio debe ser un entero entre Bs ${PRECIO_VENTA_MIN} y Bs ${PRECIO_VENTA_MAX}.` };
     }
 
     this._preciosVenta.set(pizzaId, precio);
@@ -509,6 +745,17 @@ export class MotorJuego {
       return { exito: false, mensaje: `No tienes ${tipo.nombre}s contratados.` };
     }
 
+    // Evitar exploit de contratar cocinero, producir usando su capacidad y despedirlo antes de pagar sueldo
+    if (rolId === 'cocinero') {
+      const capacidadSinCocinero = this.obtenerCapacidadProduccion() - PRODUCCION_POR_COCINERO;
+      if (this._produccionUsadaHoy > capacidadSinCocinero) {
+        return {
+          exito: false,
+          mensaje: `No puedes despedir a este Cocinero hoy porque ya usaste su capacidad de producción (${this._produccionUsadaHoy} pizzas producidas).`,
+        };
+      }
+    }
+
     this._empleados.set(rolId, actual - 1);
     return { exito: true, mensaje: `Despediste un ${tipo.nombre}. Total: ${actual - 1}.` };
   }
@@ -541,9 +788,9 @@ export class MotorJuego {
     }
 
     // Operación atómica
-    this._capital -= mejora.costo;
+    this._capital = redondearBs(this._capital - mejora.costo);
     this._mejorasCompradas = activarBit(this._mejorasCompradas, mejora.bit);
-    this._costoMejorasHoy += mejora.costo;
+    this._costoMejorasHoy = redondearBs(this._costoMejorasHoy + mejora.costo);
 
     this._registrarTransaccion({
       tipo: 'compra_mejora',
@@ -568,7 +815,7 @@ export class MotorJuego {
   }
 
   /**
-   * Calcula la demanda de una pizza para el día actual.
+   * Calcula la demanda base esperada de una pizza para el día actual.
    * demanda = floor(clientesBase * factorDía * preferencia * factorPrecio)
    */
   calcularDemanda(pizzaId: string): number {
@@ -578,14 +825,38 @@ export class MotorJuego {
     const precio = this.obtenerPrecioVenta(pizzaId);
     const factorPrecio = this.calcularFactorPrecio(precio, receta.precioReferencia);
     const preferencia = PREFERENCIA_PIZZA[pizzaId] ?? 0;
+    const factorNivel = FACTOR_NIVEL_DEMANDA[Math.max(0, Math.min(this._nivel - 1, FACTOR_NIVEL_DEMANDA.length - 1))];
 
-    return Math.floor(CLIENTES_BASE_DIA * this.factorDia * preferencia * factorPrecio);
+    let bonusMejoras = 1;
+    if (consultarBit(this._mejorasCompradas, 5)) { // salon_comedor
+      bonusMejoras += MEJORA_EFECTOS.salon_comedor.bonusDemanda;
+    }
+    if (consultarBit(this._mejorasCompradas, 6)) { // reparto_delivery
+      bonusMejoras += MEJORA_EFECTOS.reparto_delivery.bonusDemanda;
+    }
+
+    const evento = this.obtenerEventoDia();
+    const factorEvento = evento?.factorDemanda ?? 1;
+
+    return Math.floor(
+      CLIENTES_BASE_DIA * this.factorDia * factorNivel * bonusMejoras * factorEvento * preferencia * factorPrecio
+    );
   }
 
   /**
-   * Abre la pizzería: simula las ventas del día.
-   * Cambia la fase a 'abrir' y luego a 'cerrar'.
-   * Retorna el resumen de la jornada.
+   * Rango estimado de demanda para mostrar en el Mostrador (±15% de variabilidad diaria).
+   */
+  calcularRangoDemanda(pizzaId: string): { min: number; max: number; esperada: number } {
+    const esperada = this.calcularDemanda(pizzaId);
+    const min = Math.max(0, Math.floor(esperada * (1 - VARIABILIDAD_DEMANDA)));
+    const max = Math.ceil(esperada * (1 + VARIABILIDAD_DEMANDA));
+    return { min, max, esperada };
+  }
+
+  /**
+   * Abre la pizzería: simula las ventas del día con variabilidad determinista (±15%)
+   * y atención FIFO cronológica real entre todas las recetas.
+   * Al cierre cobra sueldos + gastos fijos y descarta pizzas horneadas sobrantes (merma).
    */
   abrirPizzeria(): ResumenJornada | null {
     if (this._fase !== 'preparar') {
@@ -594,54 +865,96 @@ export class MotorJuego {
 
     this._fase = 'abrir';
 
-    // ─── Simulación de ventas ───
+    // ─── Simulación de ventas FIFO cronológica con PRNG determinista del día ───
+    const semillaDia = calcularSemillaDia(this._semillaPartida, this._dia);
+    const rng = mulberry32(semillaDia);
     const capacidadAtencion = this.obtenerCapacidadAtencion();
+
+    // 1. Calcular demanda real del día (±15% determinista) y generar llegadas por horario
+    const llegadas: Array<{ horaLlegada: number; pizzaId: string }> = [];
+    const contadores = new Map<string, { demanda: number; vendidas: number; perdidaPorStock: number; perdidaPorCajeros: number }>();
+
+    for (const receta of RECETAS) {
+      const demandaBase = this.calcularDemanda(receta.id);
+      const factorVariabilidad = (1 - VARIABILIDAD_DEMANDA) + rng() * (2 * VARIABILIDAD_DEMANDA);
+      const demandaReal = demandaBase > 0 ? Math.max(0, Math.round(demandaBase * factorVariabilidad)) : 0;
+
+      contadores.set(receta.id, {
+        demanda: demandaReal,
+        vendidas: 0,
+        perdidaPorStock: 0,
+        perdidaPorCajeros: 0,
+      });
+
+      for (let i = 0; i < demandaReal; i++) {
+        llegadas.push({
+          horaLlegada: generarHoraLlegada(rng),
+          pizzaId: receta.id,
+        });
+      }
+    }
+
+    // 2. Ordenar cronológicamente para repartir cajeros con justicia (FIFO real entre recetas)
+    llegadas.sort((a, b) => a.horaLlegada - b.horaLlegada);
+
     let clientesAtendidos = 0;
+    const stockRestante = new Map<string, number>();
+    for (const receta of RECETAS) {
+      stockRestante.set(receta.id, this.obtenerPizzas(receta.id));
+    }
+
+    const eventosLineaTiempo: EventoCliente[] = [];
+
+    for (const llegada of llegadas) {
+      const cont = contadores.get(llegada.pizzaId)!;
+      const stockActual = stockRestante.get(llegada.pizzaId) ?? 0;
+
+      let resultado: TipoEventoCliente;
+      if (stockActual <= 0) {
+        resultado = 'sin_stock';
+        cont.perdidaPorStock++;
+      } else if (clientesAtendidos >= capacidadAtencion) {
+        resultado = 'sin_cajeros';
+        cont.perdidaPorCajeros++;
+      } else {
+        resultado = 'atendido';
+        stockRestante.set(llegada.pizzaId, stockActual - 1);
+        clientesAtendidos++;
+        cont.vendidas++;
+      }
+
+      eventosLineaTiempo.push({
+        horaLlegada: llegada.horaLlegada,
+        pizzaId: llegada.pizzaId,
+        resultado,
+      });
+    }
+
+    // 3. Consolidar resultados por receta e ingresos
     const resultadosVentas: ResultadoVentaPizza[] = [];
     let ingresosTotal = 0;
 
     for (const receta of RECETAS) {
-      const demanda = this.calcularDemanda(receta.id);
-      const stock = this.obtenerPizzas(receta.id);
-      const atencionRestante = Math.max(0, capacidadAtencion - clientesAtendidos);
-
-      const vendidas = Math.min(demanda, stock, atencionRestante);
+      const cont = contadores.get(receta.id)!;
       const precio = this.obtenerPrecioVenta(receta.id);
-      const ingreso = vendidas * precio;
-
-      // Cálculo de pérdidas según REGLAS DEL NEGOCIO:
-      // Si la demanda no se cubrió por stock o por falta de cajeros.
-      // - Si hay clientes que querían comprar pero no había stock:
-      let perdidaPorStock = 0;
-      if (demanda > stock) {
-        perdidaPorStock = demanda - stock;
-      }
-
-      // - Si había stock para atender pero no cupo en la capacidad de cajeros restante:
-      let perdidaPorCajeros = 0;
-      const clientesConStock = Math.min(demanda, stock);
-      if (clientesConStock > atencionRestante) {
-        perdidaPorCajeros = clientesConStock - atencionRestante;
-      }
+      const ingreso = redondearBs(cont.vendidas * precio);
 
       resultadosVentas.push({
         pizzaId: receta.id,
-        demanda,
-        vendidas,
+        demanda: cont.demanda,
+        vendidas: cont.vendidas,
         ingreso,
-        perdidaPorStock,
-        perdidaPorCajeros,
+        perdidaPorStock: cont.perdidaPorStock,
+        perdidaPorCajeros: cont.perdidaPorCajeros,
       });
 
-      // Actualizar inventario de pizzas
-      this._inventarioPizzas.set(receta.id, stock - vendidas);
-      clientesAtendidos += vendidas;
-      ingresosTotal += ingreso;
+      this._inventarioPizzas.set(receta.id, stockRestante.get(receta.id) ?? 0);
+      ingresosTotal = redondearBs(ingresosTotal + ingreso);
 
-      if (vendidas > 0) {
+      if (cont.vendidas > 0) {
         this._registrarTransaccion({
           tipo: 'venta',
-          descripcion: `Venta: ${vendidas}× ${receta.nombre} a Bs ${precio}`,
+          descripcion: `Venta: ${cont.vendidas}× ${receta.nombre} a Bs ${precio}`,
           monto: ingreso,
           dia: this._dia,
           timestamp: Date.now(),
@@ -650,16 +963,16 @@ export class MotorJuego {
     }
 
     // Registrar ingresos
-    this._capital += ingresosTotal;
+    this._capital = redondearBs(this._capital + ingresosTotal);
 
-    // ─── Fase CERRAR: pagar sueldos ───
+    // ─── Fase CERRAR: pagar sueldos, gastos fijos y descartar pizzas sobrantes ───
     this._fase = 'cerrar';
 
     let sueldosTotal = 0;
     for (const tipo of TIPOS_EMPLEADO) {
       const cantidad = this.obtenerEmpleados(tipo.id);
-      const sueldo = cantidad * tipo.sueldoDiario;
-      sueldosTotal += sueldo;
+      const sueldo = redondearBs(cantidad * tipo.sueldoDiario);
+      sueldosTotal = redondearBs(sueldosTotal + sueldo);
 
       if (sueldo > 0) {
         this._registrarTransaccion({
@@ -672,7 +985,30 @@ export class MotorJuego {
       }
     }
 
-    this._capital -= sueldosTotal;
+    const gastosFijos = this.obtenerGastoFijoDiario();
+    if (gastosFijos > 0) {
+      this._registrarTransaccion({
+        tipo: 'gasto_fijo',
+        descripcion: `Gastos fijos del local (alquiler/servicios Nivel ${this._nivel})`,
+        monto: -gastosFijos,
+        dia: this._dia,
+        timestamp: Date.now(),
+      });
+    }
+
+    this._capital = redondearBs(this._capital - sueldosTotal - gastosFijos);
+
+    // Merma: las pizzas horneadas que no se vendieron en el día se descartan al cierre
+    let pizzasDescartadas = 0;
+    let costoMermaBs = 0;
+    for (const receta of RECETAS) {
+      const sobrantes = this.obtenerPizzas(receta.id);
+      if (sobrantes > 0) {
+        pizzasDescartadas += sobrantes;
+        costoMermaBs = redondearBs(costoMermaBs + sobrantes * this.obtenerCostoUnitarioPizza(receta.id));
+        this._inventarioPizzas.set(receta.id, 0);
+      }
+    }
 
     // ─── Actualizar nivel ───
     if (this._capital > this._capitalMaxHistorico) {
@@ -681,17 +1017,19 @@ export class MotorJuego {
     this._actualizarNivel();
 
     // ─── Generar mensajes educativos ───
-    const mensajes = this._generarMensajesEducativos(resultadosVentas);
+    const mensajes = this._generarMensajesEducativos(resultadosVentas, pizzasDescartadas, costoMermaBs);
 
     // ─── Calcular ganancia del día y guardar registro diario acotado ───
-    const ganancia = ingresosTotal - this._costoInsumosHoy - sueldosTotal - this._costoMejorasHoy;
+    const ganancia = redondearBs(
+      ingresosTotal - this._costoInsumosHoy - sueldosTotal - gastosFijos - this._costoMejorasHoy
+    );
 
     this._historialDiario.push({
       dia: this._dia,
       capitalFinal: this._capital,
       ingresos: ingresosTotal,
-      costos: this._costoInsumosHoy + this._costoMejorasHoy,
-      sueldos: sueldosTotal,
+      costos: redondearBs(this._costoInsumosHoy + this._costoMejorasHoy),
+      sueldos: redondearBs(sueldosTotal + gastosFijos),
     });
     if (this._historialDiario.length > HISTORIAL_DIARIO_MAX) {
       this._historialDiario.shift();
@@ -703,29 +1041,39 @@ export class MotorJuego {
       ingresos: ingresosTotal,
       costoInsumos: this._costoInsumosHoy,
       sueldos: sueldosTotal,
+      gastosFijos,
       costoMejoras: this._costoMejorasHoy,
       ganancia,
       capitalFinal: this._capital,
+      pizzasDescartadas,
       ventas: resultadosVentas,
       mensajesEducativos: mensajes,
       quiebra: this._capital < 0,
+      eventosLineaTiempo,
     };
+
+    this._ultimoResumen = resumen;
 
     return resumen;
   }
 
   /**
    * Avanza al siguiente día (desde fase 'cerrar' a 'preparar' del día siguiente).
+   * Bloqueado si el jugador está en quiebra.
    */
   avanzarDia(): void {
-    if (this._fase !== 'cerrar') return;
+    if (this._fase !== 'cerrar' || this.quiebra) return;
+
+    if (this.victoria) {
+      this._victoriaMostrada = true;
+    }
 
     this._dia++;
     this._fase = 'preparar';
     this._costoInsumosHoy = 0;
     this._costoMejorasHoy = 0;
     this._produccionUsadaHoy = 0;
-    this._semillaPartida = generarSemillaPartida();
+    this._ultimoResumen = null;
   }
 
   /**
@@ -765,71 +1113,196 @@ export class MotorJuego {
       semillaPartida: this._semillaPartida,
       historialDiario: [...this._historialDiario],
       tutorialProgreso: this._tutorialProgreso,
+      ultimoResumen: this._ultimoResumen,
+      victoriaMostrada: this._victoriaMostrada,
       version: SAVE_VERSION,
     };
   }
 
   /**
    * Importa un estado previamente exportado.
-   * Valida la versión (migrando desde v1/v2/v3 si aplica) y la estructura antes de cargar.
+   * Valida versión (migrando v1–v4 → v5), tipos, rangos e IDs válidos antes de cargar.
    */
   importarEstado(estado: EstadoJuego): ResultadoOperacion {
     // Validar objeto
-    if (!estado || typeof estado !== 'object') {
+    if (!estado || typeof estado !== 'object' || Array.isArray(estado)) {
       return { exito: false, mensaje: 'El archivo de guardado está vacío o corrupto.' };
     }
 
-    // Validar versión y migrar partidas v1/v2/v3 → v4
+    // Validar versión y migrar partidas v1/v2/v3/v4 → v5
     if (
       estado.version !== SAVE_VERSION &&
       estado.version !== 1 &&
       estado.version !== 2 &&
-      estado.version !== 3
+      estado.version !== 3 &&
+      estado.version !== 4
     ) {
       return { exito: false, mensaje: `Versión incompatible. Esperada: ${SAVE_VERSION}, recibida: ${estado.version}.` };
     }
 
-    // Validar campos requeridos y tipos
-    if (typeof estado.capital !== 'number' || isNaN(estado.capital) ||
-        typeof estado.dia !== 'number' || isNaN(estado.dia) || estado.dia < 1 ||
-        typeof estado.nivel !== 'number' || isNaN(estado.nivel) || estado.nivel < 1 ||
-        typeof estado.mejorasCompradas !== 'number' || isNaN(estado.mejorasCompradas) ||
-        !estado.inventarioInsumos || typeof estado.inventarioInsumos !== 'object' ||
-        !estado.inventarioPizzas || typeof estado.inventarioPizzas !== 'object' ||
-        !estado.empleados || typeof estado.empleados !== 'object' ||
-        !estado.preciosVenta || typeof estado.preciosVenta !== 'object') {
+    const esObjetoPlano = (v: unknown): v is Record<string, unknown> =>
+      Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+    // Validar campos escalares requeridos y tipos
+    if (
+      typeof estado.capital !== 'number' || !Number.isFinite(estado.capital) ||
+      typeof estado.dia !== 'number' || !Number.isInteger(estado.dia) || estado.dia < 1 ||
+      typeof estado.nivel !== 'number' || !Number.isInteger(estado.nivel) || estado.nivel < 1 ||
+      typeof estado.mejorasCompradas !== 'number' || !Number.isInteger(estado.mejorasCompradas) || estado.mejorasCompradas < 0 ||
+      (estado.fase !== 'preparar' && estado.fase !== 'cerrar') ||
+      !esObjetoPlano(estado.inventarioInsumos) ||
+      !esObjetoPlano(estado.inventarioPizzas) ||
+      !esObjetoPlano(estado.empleados) ||
+      !esObjetoPlano(estado.preciosVenta)
+    ) {
       return { exito: false, mensaje: 'El archivo de guardado tiene una estructura o campos inválidos.' };
     }
 
+    // Validar capitalMaxHistorico
+    const capMax = typeof estado.capitalMaxHistorico === 'number' && Number.isFinite(estado.capitalMaxHistorico)
+      ? Math.max(estado.capitalMaxHistorico, estado.capital)
+      : Math.max(CAPITAL_INICIAL, estado.capital);
+
+    // Validar acumuladores diarios opcionales
+    const costoInsumosHoy = estado.costoInsumosHoy ?? 0;
+    const costoMejorasHoy = estado.costoMejorasHoy ?? 0;
+    const produccionUsadaHoy = estado.produccionUsadaHoy ?? 0;
+    if (
+      typeof costoInsumosHoy !== 'number' || !Number.isFinite(costoInsumosHoy) || costoInsumosHoy < 0 ||
+      typeof costoMejorasHoy !== 'number' || !Number.isFinite(costoMejorasHoy) || costoMejorasHoy < 0 ||
+      typeof produccionUsadaHoy !== 'number' || !Number.isInteger(produccionUsadaHoy) || produccionUsadaHoy < 0
+    ) {
+      return { exito: false, mensaje: 'El archivo de guardado contiene contadores diarios inválidos.' };
+    }
+
+    // Validar mapas: solo claves conocidas y valores numéricos válidos en rango
+    const insumosValidos = new Set<string>(INSUMO_IDS);
+    const nuevoInvInsumos = new Map<string, number>();
+    for (const id of INSUMO_IDS) nuevoInvInsumos.set(id, 0);
+    for (const [k, v] of Object.entries(estado.inventarioInsumos)) {
+      if (!insumosValidos.has(k) || typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+        return { exito: false, mensaje: `Inventario de insumos inválido en "${k}".` };
+      }
+      nuevoInvInsumos.set(k, v);
+    }
+
+    const pizzasValidas = new Set<string>(PIZZA_IDS);
+    const nuevoInvPizzas = new Map<string, number>();
+    for (const id of PIZZA_IDS) nuevoInvPizzas.set(id, 0);
+    for (const [k, v] of Object.entries(estado.inventarioPizzas)) {
+      if (!pizzasValidas.has(k) || typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+        return { exito: false, mensaje: `Inventario de pizzas inválido en "${k}".` };
+      }
+      nuevoInvPizzas.set(k, v);
+    }
+
+    const rolesValidos = new Set<string>(TIPOS_EMPLEADO.map(t => t.id));
+    const nuevosEmpleados = new Map<string, number>();
+    for (const tipo of TIPOS_EMPLEADO) nuevosEmpleados.set(tipo.id, 0);
+    for (const [k, v] of Object.entries(estado.empleados)) {
+      if (!rolesValidos.has(k) || typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+        return { exito: false, mensaje: `Cantidad de empleados inválida en "${k}".` };
+      }
+      nuevosEmpleados.set(k, v);
+    }
+
+    const nuevosPrecios = new Map<string, number>();
+    for (const receta of RECETAS) nuevosPrecios.set(receta.id, receta.precioReferencia);
+    for (const [k, v] of Object.entries(estado.preciosVenta)) {
+      if (
+        !pizzasValidas.has(k) ||
+        typeof v !== 'number' ||
+        !Number.isInteger(v) ||
+        v < PRECIO_VENTA_MIN ||
+        v > PRECIO_VENTA_MAX
+      ) {
+        return { exito: false, mensaje: `Precio de venta inválido en "${k}".` };
+      }
+      nuevosPrecios.set(k, v);
+    }
+
     // Migración v1 → v2: asignar semilla si no existía
-    const semilla = (typeof estado.semillaPartida === 'number' && !isNaN(estado.semillaPartida))
+    const semilla = (typeof estado.semillaPartida === 'number' && Number.isFinite(estado.semillaPartida))
       ? estado.semillaPartida
       : generarSemillaPartida();
 
-    // Cargar estado
-    this._capital = estado.capital;
-    this._capitalMaxHistorico = estado.capitalMaxHistorico;
+    // Validar historial diario
+    const historialDiarioLimpio: RegistroDiario[] = [];
+    if (Array.isArray(estado.historialDiario)) {
+      for (const reg of estado.historialDiario.slice(-HISTORIAL_DIARIO_MAX)) {
+        if (
+          esObjetoPlano(reg) &&
+          typeof reg.dia === 'number' && Number.isInteger(reg.dia) && reg.dia >= 1 &&
+          typeof reg.capitalFinal === 'number' && Number.isFinite(reg.capitalFinal) &&
+          typeof reg.ingresos === 'number' && Number.isFinite(reg.ingresos) &&
+          typeof reg.costos === 'number' && Number.isFinite(reg.costos) &&
+          typeof reg.sueldos === 'number' && Number.isFinite(reg.sueldos)
+        ) {
+          historialDiarioLimpio.push({
+            dia: reg.dia,
+            capitalFinal: redondearBs(reg.capitalFinal),
+            ingresos: redondearBs(reg.ingresos),
+            costos: redondearBs(reg.costos),
+            sueldos: redondearBs(reg.sueldos),
+          });
+        }
+      }
+    }
+
+    // Validar ultimoResumen opcional (solo si está en fase 'cerrar')
+    let resumenCargado: ResumenJornada | null = null;
+    if (estado.fase === 'cerrar' && esObjetoPlano(estado.ultimoResumen)) {
+      const r = estado.ultimoResumen as unknown as ResumenJornada;
+      if (
+        typeof r.dia === 'number' && Number.isInteger(r.dia) &&
+        typeof r.nombreDia === 'string' &&
+        typeof r.ingresos === 'number' && Number.isFinite(r.ingresos) &&
+        typeof r.costoInsumos === 'number' && Number.isFinite(r.costoInsumos) &&
+        typeof r.sueldos === 'number' && Number.isFinite(r.sueldos) &&
+        typeof r.costoMejoras === 'number' && Number.isFinite(r.costoMejoras) &&
+        typeof r.ganancia === 'number' && Number.isFinite(r.ganancia) &&
+        typeof r.capitalFinal === 'number' && Number.isFinite(r.capitalFinal) &&
+        typeof r.quiebra === 'boolean' &&
+        Array.isArray(r.ventas) &&
+        Array.isArray(r.mensajesEducativos)
+      ) {
+        resumenCargado = {
+          ...r,
+          gastosFijos: typeof r.gastosFijos === 'number' && Number.isFinite(r.gastosFijos) ? r.gastosFijos : 0,
+          pizzasDescartadas: typeof r.pizzasDescartadas === 'number' && Number.isInteger(r.pizzasDescartadas) ? r.pizzasDescartadas : 0,
+        };
+      }
+    }
+
+    // Cargar estado validado
+    this._capital = redondearBs(estado.capital);
+    this._capitalMaxHistorico = redondearBs(capMax);
     this._dia = estado.dia;
     this._fase = estado.fase;
-    this._nivel = estado.nivel;
     this._mejorasCompradas = estado.mejorasCompradas;
-    this._costoInsumosHoy = estado.costoInsumosHoy ?? 0;
-    this._costoMejorasHoy = estado.costoMejorasHoy ?? 0;
-    this._produccionUsadaHoy = estado.produccionUsadaHoy ?? 0;
+    this._costoInsumosHoy = redondearBs(costoInsumosHoy);
+    this._costoMejorasHoy = redondearBs(costoMejorasHoy);
+    this._produccionUsadaHoy = produccionUsadaHoy;
     this._semillaPartida = semilla;
-    this._historialDiario = Array.isArray(estado.historialDiario)
-      ? estado.historialDiario.slice(-HISTORIAL_DIARIO_MAX)
-      : [];
+    this._historialDiario = historialDiarioLimpio;
     this._tutorialProgreso =
-      typeof estado.tutorialProgreso === 'number' && !isNaN(estado.tutorialProgreso)
+      typeof estado.tutorialProgreso === 'number' && Number.isInteger(estado.tutorialProgreso) && estado.tutorialProgreso >= 0
         ? estado.tutorialProgreso
         : (estado.dia > 1 ? activarBit(0, TUTORIAL_BIT_COMPLETADO) : 0);
 
-    // Restaurar Maps desde objetos planos
-    this._inventarioInsumos = new Map(Object.entries(estado.inventarioInsumos));
-    this._inventarioPizzas = new Map(Object.entries(estado.inventarioPizzas));
-    this._empleados = new Map(Object.entries(estado.empleados));
-    this._preciosVenta = new Map(Object.entries(estado.preciosVenta));
+    this._inventarioInsumos = nuevoInvInsumos;
+    this._inventarioPizzas = nuevoInvPizzas;
+    this._empleados = nuevosEmpleados;
+    this._preciosVenta = nuevosPrecios;
+    this._ultimoResumen = resumenCargado;
+
+    // Recalcular nivel autoritativamente desde capitalMaxHistorico
+    this._actualizarNivel();
+
+    this._victoriaMostrada =
+      typeof estado.victoriaMostrada === 'boolean'
+        ? estado.victoriaMostrada
+        : (this.victoria && this._fase === 'preparar');
 
     // Limpiar historial (no se guarda)
     this._historial.limpiar();
@@ -851,6 +1324,8 @@ export class MotorJuego {
     this._costoMejorasHoy = 0;
     this._produccionUsadaHoy = 0;
     this._semillaPartida = generarSemillaPartida();
+    this._ultimoResumen = null;
+    this._victoriaMostrada = false;
 
     this._inventarioInsumos.clear();
     this._inventarioPizzas.clear();
@@ -894,13 +1369,24 @@ export class MotorJuego {
   /**
    * Genera máximo 3 mensajes causales concretos ordenados por mayor impacto en Bs.
    */
-  private _generarMensajesEducativos(ventas: ResultadoVentaPizza[]): string[] {
+  private _generarMensajesEducativos(
+    ventas: ResultadoVentaPizza[],
+    pizzasDescartadas = 0,
+    costoMermaBs = 0
+  ): string[] {
     interface CandidatoMensaje {
       texto: string;
       impactoBs: number;
     }
 
     const candidatos: CandidatoMensaje[] = [];
+
+    if (pizzasDescartadas > 0) {
+      candidatos.push({
+        texto: `Descartaste ${pizzasDescartadas} pizza(s) horneada(s) sin vender al cierre (merma de ≈Bs ${costoMermaBs}). Ajusta tu producción al rango de demanda.`,
+        impactoBs: Math.max(1, costoMermaBs),
+      });
+    }
 
     for (const venta of ventas) {
       const receta = RECETAS.find(r => r.id === venta.pizzaId);
@@ -963,7 +1449,7 @@ export class MotorJuego {
       });
     }
 
-    if (this.victoria) {
+    if (this.victoria && !this._victoriaMostrada) {
       candidatos.push({
         texto: '🏆 ¡FELICITACIONES! Has alcanzado el Nivel 5 (Bs 25.000) y completado exitosamente la simulación.',
         impactoBs: 1_000_000,

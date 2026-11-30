@@ -294,7 +294,7 @@ body {
 /* ─── RESUMEN DE CIERRE ─── */
 .resumen-finanzas {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
   gap: 8px;
 }
 
@@ -350,6 +350,16 @@ body {
 #toast.show {
   opacity: 1;
   transform: translate(-50%, -10px);
+}
+
+#toast.toast-exito {
+  border-color: var(--accent-green);
+  color: #d8f8e5;
+}
+
+#toast.toast-error {
+  border-color: var(--accent-red);
+  color: #ffd7d7;
 }
 
 /* ─── BARRA DE REPRODUCCIÓN DEL DÍA (Fase 9) ─── */
@@ -785,4 +795,184 @@ body {
   text-align: center;
   font-size: 15px;
   margin-bottom: 6px;
+}
+
+/* ─── INDICADORES DIDÁCTICOS Y HUD (Etapa 2) ─── */
+.didactica-banner {
+  background: rgba(52, 152, 219, 0.14);
+  border: 1px solid rgba(52, 152, 219, 0.35);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #dceeff;
+}
+
+.badge-costo {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cfd8e3;
+}
+
+.badge-margen {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.badge-margen.margen-pos {
+  background: rgba(46, 204, 113, 0.18);
+  color: #55efc4;
+}
+
+.badge-margen.margen-neg {
+  background: rgba(235, 59, 90, 0.22);
+  color: #ff7675;
+}
+
+.item-roi {
+  font-size: 11px;
+  color: #f7b731;
+  margin-top: 2px;
+}
+
+.btn-compra-rapida {
+  background: rgba(247, 183, 49, 0.2);
+  border-color: rgba(247, 183, 49, 0.55);
+  color: #ffeaa7;
+}
+
+.btn-compra-rapida:hover:not(:disabled) {
+  background: rgba(247, 183, 49, 0.35);
+}
+
+.glosario-item {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.glosario-term {
+  font-weight: 700;
+  color: #f7b731;
+  margin-bottom: 3px;
+}
+
+.glosario-def {
+  font-size: 13px;
+  color: #ecf0f1;
+  line-height: 1.4;
+}
+
+.glosario-ej {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.hud-delta {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.hud-delta-pos {
+  color: #55efc4;
+}
+
+.hud-delta-neg {
+  color: #ff7675;
+}
+
+.hud-nivel-track {
+  width: 64px;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.hud-nivel-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f7b731, #2ecc71);
+  transition: width 0.25s ease;
+}
+
+/* ─── EVENTOS DEL DÍA Y ACCESIBILIDAD (Etapa 4) ─── */
+.hud-evento {
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffeaa7;
+  background: rgba(247, 183, 49, 0.18);
+  border: 1px solid rgba(247, 183, 49, 0.45);
+  border-radius: 999px;
+  padding: 1px 6px;
+  margin-top: 2px;
+  white-space: nowrap;
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.evento-banner {
+  background: rgba(247, 183, 49, 0.15);
+  border: 1px solid rgba(247, 183, 49, 0.5);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: #fff3cd;
+}
+
+/* Tooltips táctiles y accesibles por teclado */
+.tooltip-badge {
+  position: relative;
+}
+
+.tooltip-badge[data-tooltip]:hover::after,
+.tooltip-badge[data-tooltip]:focus::after,
+.tooltip-badge[data-tooltip].tooltip-open::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 220px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(15, 18, 32, 0.98);
+  border: 1px solid var(--accent-gold);
+  color: #ecf0f1;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  z-index: 999;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+button:focus-visible,
+input:focus-visible,
+.tooltip-badge:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -24,7 +24,7 @@ import { mulberry32, calcularSemillaDia } from './prng';
  * @param rng - Función PRNG que retorna [0, 1).
  * @returns Minuto de llegada (0 = 08:00, 720 = 20:00).
  */
-function generarHoraLlegada(rng: () => number): number {
+export function generarHoraLlegada(rng: () => number): number {
   let totalPeso = 0;
   for (let i = 0; i < DURACION_DIA_HORAS; i++) {
     totalPeso += PESOS_HORA[i];
@@ -65,6 +65,11 @@ export function generarLineaTiempo(
   semillaPartida: number,
   dia: number,
 ): EventoCliente[] {
+  // Si el núcleo ya produjo la línea de tiempo FIFO exacta para este día, reproducirla tal cual
+  if (Array.isArray(resumen.eventosLineaTiempo) && dia === resumen.dia) {
+    return [...resumen.eventosLineaTiempo];
+  }
+
   const semillaDia = calcularSemillaDia(semillaPartida, dia);
   const rng = mulberry32(semillaDia);
 

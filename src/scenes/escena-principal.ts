@@ -121,14 +121,20 @@ export class EscenaPrincipal extends Phaser.Scene {
     this.marcoTutorial.lineStyle(4, 0xf7b731, 1);
     this.marcoTutorial.strokeRoundedRect(cfg.x - 2, cfg.y - 2, cfg.ancho + 4, cfg.alto + 4, 10);
 
-    this.tweenTutorial = this.tweens.add({
-      targets: this.marcoTutorial,
-      alpha: 0.25,
-      duration: 650,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut',
-    });
+    const reducirMovimiento =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (!reducirMovimiento) {
+      this.tweenTutorial = this.tweens.add({
+        targets: this.marcoTutorial,
+        alpha: 0.25,
+        duration: 650,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    }
   }
 
   /**
@@ -139,15 +145,19 @@ export class EscenaPrincipal extends Phaser.Scene {
     if (!this.capaMejoras || !this.capaPersonal) return;
 
     const previo = this.ultimoEstadoVisual;
+    const cambioMejoras = !previo || previo.mejorasCompradas !== estado.mejorasCompradas;
+    const cambioPersonal = !previo || previo.cocineros !== estado.cocineros || previo.cajeros !== estado.cajeros;
     this.ultimoEstadoVisual = { ...estado };
 
-    // Limpiar y redibujar mejoras según la máscara de bits
-    this.capaMejoras.removeAll(true);
-    this.dibujarMejorasDesdeMascara(estado.mejorasCompradas, previo, animar);
+    if (cambioMejoras) {
+      this.capaMejoras.removeAll(true);
+      this.dibujarMejorasDesdeMascara(estado.mejorasCompradas, previo, animar);
+    }
 
-    // Limpiar y redibujar personal según cantidades en el núcleo
-    this.capaPersonal.removeAll(true);
-    this.dibujarPersonalDesdeNucleo(estado.cocineros, estado.cajeros, previo, animar);
+    if (cambioPersonal) {
+      this.capaPersonal.removeAll(true);
+      this.dibujarPersonalDesdeNucleo(estado.cocineros, estado.cajeros, previo, animar);
+    }
 
     // Aviso de subida de nivel
     if (animar && previo && estado.nivel > previo.nivel) {
@@ -297,6 +307,52 @@ export class EscenaPrincipal extends Phaser.Scene {
       this.animarAparicion(contCaja);
       const m = MEJORAS.find((x) => x.bit === 3);
       if (m) this.mostrarTextoFlotante(caja.x + 22, caja.y - 32, `−Bs ${m.costo}`, '#2ecc71');
+    }
+
+    // 5. Salón comedor renovado (bit 5): manteles y centros de mesa dorados
+    if (consultarBit(mascara, 5)) {
+      for (const mesa of ZONA_MESAS.mesas) {
+        const contMesa = this.add.container(mesa.x, mesa.y);
+        const gfxMesa = this.add.graphics();
+        gfxMesa.fillStyle(0xc0392b, 0.92);
+        gfxMesa.fillCircle(0, 0, mesa.radio - 4);
+        gfxMesa.lineStyle(2, 0xf7b731, 0.95);
+        gfxMesa.strokeCircle(0, 0, mesa.radio - 4);
+        gfxMesa.fillStyle(0xfeca57, 1);
+        gfxMesa.fillCircle(0, 0, 5);
+        contMesa.add(gfxMesa);
+        this.capaMejoras.add(contMesa);
+        if (recienComprada(5)) {
+          this.animarAparicion(contMesa);
+        }
+      }
+      if (recienComprada(5)) {
+        const m = MEJORAS.find((x) => x.bit === 5);
+        if (m) this.mostrarTextoFlotante(255, 530, `−Bs ${m.costo}`, '#f7b731');
+      }
+    }
+
+    // 6. Servicio de Delivery (bit 6): scooter con caja térmica cerca de la entrada
+    if (consultarBit(mascara, 6)) {
+      const delX = 355;
+      const delY = 584;
+      const contDel = this.add.container(delX, delY);
+      const gfxDel = this.add.graphics();
+      gfxDel.fillStyle(0x2c3e50, 1);
+      gfxDel.fillRoundedRect(-22, -12, 44, 24, 6);
+      gfxDel.fillStyle(0xff6b35, 1);
+      gfxDel.fillRoundedRect(-18, -10, 20, 20, 4);
+      gfxDel.lineStyle(2, 0xfeca57, 1);
+      gfxDel.strokeRoundedRect(-18, -10, 20, 20, 4);
+      const ico = this.add.text(10, 0, '🛵', { fontSize: '14px' }).setOrigin(0.5);
+      contDel.add([gfxDel, ico]);
+      this.capaMejoras.add(contDel);
+
+      if (recienComprada(6)) {
+        this.animarAparicion(contDel);
+        const m = MEJORAS.find((x) => x.bit === 6);
+        if (m) this.mostrarTextoFlotante(delX, delY - 24, `−Bs ${m.costo}`, '#ff9f43');
+      }
     }
   }
 

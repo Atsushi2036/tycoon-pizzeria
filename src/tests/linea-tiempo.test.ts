@@ -252,9 +252,11 @@ describe('Fase 7: PRNG y Generador de Línea de Tiempo', () => {
       ingresos: 500,
       costoInsumos: 100,
       sueldos: 0,
+      gastosFijos: 0,
       costoMejoras: 0,
       ganancia: 400,
       capitalFinal: 2400,
+      pizzasDescartadas: 0,
       ventas: [
         { pizzaId: 'margarita', demanda: 12, vendidas: 10, ingreso: 350, perdidaPorStock: 2, perdidaPorCajeros: 0 },
         { pizzaId: 'pepperoni', demanda: 8, vendidas: 5, ingreso: 225, perdidaPorStock: 0, perdidaPorCajeros: 3 },

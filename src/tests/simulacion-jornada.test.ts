@@ -34,9 +34,8 @@ describe('Fase 2: Simulación detallada de jornada y economía', () => {
   });
 
   it('desglosa correctamente la demanda perdida por stock', () => {
-    // Lunes: Demanda margarita = 12. Demanda pepperoni = 11. Demanda hawaiana = 8.
-    // Capacidad atención base = 15.
-    // Stock margarita = 5. (Demanda 12, vende 5, perdidaPorStock = 7, perdidaPorCajeros = 0)
+    // Lunes: Demanda base margarita = 12 (rango ±15%: 10–14).
+    // Stock margarita = 5 → vende 5, perdidaPorStock = demanda - 5, perdidaPorCajeros = 0
     motor.comprarInsumo('masa', 5);
     motor.comprarInsumo('salsa', 5);
     motor.comprarInsumo('queso', 5);
@@ -45,37 +44,34 @@ describe('Fase 2: Simulación detallada de jornada y economía', () => {
     const resumen = motor.abrirPizzeria()!;
     const margarita = resumen.ventas.find(v => v.pizzaId === 'margarita')!;
 
-    expect(margarita.demanda).toBe(12);
+    expect(margarita.demanda).toBeGreaterThanOrEqual(10);
+    expect(margarita.demanda).toBeLessThanOrEqual(14);
     expect(margarita.vendidas).toBe(5);
-    expect(margarita.perdidaPorStock).toBe(7);
+    expect(margarita.perdidaPorStock).toBe(margarita.demanda - 5);
     expect(margarita.perdidaPorCajeros).toBe(0);
   });
 
   it('desglosa correctamente la demanda perdida por cajeros', () => {
     // Lunes: Capacidad de cajeros = 15.
-    // Si tenemos 15 margaritas y 10 pepperonis:
-    // Margarita (primera en procesarse): demanda 12, stock 15 -> vende 12 (atención restante 15-12 = 3).
-    // Pepperoni: demanda 11, stock 10 -> vende min(11, 10, 3) = 3.
-    // Clientes con stock para pepperoni = min(11, 10) = 10.
-    // perdidaPorCajeros = 10 - 3 = 7. perdidaPorStock = 11 - 10 = 1.
-    motor.comprarInsumo('masa', 25);
-    motor.comprarInsumo('salsa', 25);
-    motor.comprarInsumo('queso', 25);
-    motor.comprarInsumo('pepperoni', 10);
-    // Debido a capacidad base de producción (20), contratamos 1 cocinero (+15 = 35)
+    // Producimos stock suficiente de margarita y pepperoni para superar la capacidad de atención.
+    motor.comprarInsumo('masa', 28);
+    motor.comprarInsumo('salsa', 28);
+    motor.comprarInsumo('queso', 28);
+    motor.comprarInsumo('pepperoni', 14);
     motor.contratarEmpleado('cocinero');
 
-    motor.producirPizza('margarita', 15);
-    motor.producirPizza('pepperoni', 10);
+    motor.producirPizza('margarita', 14);
+    motor.producirPizza('pepperoni', 14);
 
     const resumen = motor.abrirPizzeria()!;
     const margarita = resumen.ventas.find(v => v.pizzaId === 'margarita')!;
     const pepperoni = resumen.ventas.find(v => v.pizzaId === 'pepperoni')!;
 
-    expect(margarita.vendidas).toBe(12);
-    expect(pepperoni.vendidas).toBe(3);
-    expect(pepperoni.perdidaPorStock).toBe(1);
-    expect(pepperoni.perdidaPorCajeros).toBe(7);
+    // Con reparto FIFO justo, el total atendido se topa en 15 y el exceso con stock se pierde por cajeros
+    expect(margarita.vendidas + pepperoni.vendidas).toBe(15);
+    expect(margarita.perdidaPorCajeros + pepperoni.perdidaPorCajeros).toBeGreaterThan(0);
+    expect(margarita.perdidaPorStock).toBe(0);
+    expect(pepperoni.perdidaPorStock).toBe(0);
   });
 
   it('genera mensajes educativos adecuados ante problemas de stock y precios', () => {
@@ -113,19 +109,20 @@ describe('Fase 2: Simulación detallada de jornada y economía', () => {
     // Contratar 1 cocinero (sueldo 120 Bs al cierre)
     motor.contratarEmpleado('cocinero');
 
-    // Demanda margarita día 1 = 12. Vendemos 10 margaritas a Bs 35 = 350 Bs
+    // Demanda margarita día 1 está en [10, 14]. Vendemos 10 margaritas a Bs 35 = 350 Bs
     const resumen = motor.abrirPizzeria()!;
 
     expect(resumen.ingresos).toBe(350);
     expect(resumen.costoInsumos).toBe(120);
     expect(resumen.sueldos).toBe(120);
+    expect(resumen.gastosFijos).toBe(50);
     expect(resumen.costoMejoras).toBe(0);
 
-    // Ganancia = 350 - 120 - 120 = 110 Bs
-    expect(resumen.ganancia).toBe(110);
-    // Capital inicial 2000 - 120 (gastado en insumos) + 350 (ingreso) - 120 (sueldos) = 2110
-    expect(resumen.capitalFinal).toBe(2110);
-    expect(motor.capital).toBe(2110);
+    // Ganancia = 350 - 120 - 120 - 50 = 60 Bs
+    expect(resumen.ganancia).toBe(60);
+    // Capital inicial 2000 - 120 (insumos) + 350 (ingreso) - 120 (sueldos) - 50 (local) = 2060
+    expect(resumen.capitalFinal).toBe(2060);
+    expect(motor.capital).toBe(2060);
   });
 
   it('verifica la condición de victoria alcanzando nivel 5', () => {

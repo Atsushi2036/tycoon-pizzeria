@@ -4,9 +4,19 @@
  * con botón de silencio. No requiere archivos de audio externos.
  */
 
+import { AUDIO_MUTE_KEY } from '../config/game-config';
+
 export class GestorAudio {
   private ctx: AudioContext | null = null;
   private silenciado = false;
+
+  constructor() {
+    try {
+      this.silenciado = localStorage.getItem(AUDIO_MUTE_KEY) === '1';
+    } catch {
+      this.silenciado = false;
+    }
+  }
 
   get estaSilenciado(): boolean {
     return this.silenciado;
@@ -14,6 +24,11 @@ export class GestorAudio {
 
   alternarSilencio(): boolean {
     this.silenciado = !this.silenciado;
+    try {
+      localStorage.setItem(AUDIO_MUTE_KEY, this.silenciado ? '1' : '0');
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
     return this.silenciado;
   }
 

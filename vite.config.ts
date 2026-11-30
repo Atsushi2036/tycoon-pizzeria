@@ -1,10 +1,21 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/tycoon-pizzeria/', // Rutas relativas para GitHub Pages
+  base: './', // Rutas relativas para GitHub Pages
   build: {
     outDir: 'dist',
-    sourcemap: true,
+    sourcemap: false,
+    chunkSizeWarningLimit: 1500,
+    rolldownOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/phaser')) {
+            return 'phaser';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     // Configuración de Vitest
@@ -12,4 +23,3 @@ export default defineConfig({
     globals: true,
   },
 });
-

@@ -31,11 +31,17 @@ describe('Fase 11: Resumen Didáctico e Historial Diario', () => {
       capitalFinal: resumen.capitalFinal,
       ingresos: resumen.ingresos,
       costos: resumen.costoInsumos + resumen.costoMejoras,
-      sueldos: resumen.sueldos,
+      sueldos: resumen.sueldos + resumen.gastosFijos,
     });
   });
 
   it('acota el historial diario a HISTORIAL_DIARIO_MAX días', () => {
+    // Dar capital suficiente para cubrir gastos fijos durante 65 días sin quebrar
+    const e = motor.exportarEstado();
+    e.capital = 50000;
+    e.capitalMaxHistorico = 50000;
+    motor.importarEstado(e);
+
     for (let i = 0; i < HISTORIAL_DIARIO_MAX + 5; i++) {
       motor.abrirPizzeria();
       motor.avanzarDia();

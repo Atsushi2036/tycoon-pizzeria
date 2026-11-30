@@ -9,6 +9,7 @@ import {
   TUTORIAL_PASOS,
   TUTORIAL_BIT_COMPLETADO,
 } from '../config/game-config';
+import { escaparHTML } from './formato';
 
 /**
  * Panel oculto de Modo Desarrollador (Fase 13).
@@ -26,12 +27,19 @@ export class GestorDev {
     this.motor = motor;
     const app = document.getElementById('app');
 
-    // Botón discreto en la esquina inferior izquierda
+    // Botón discreto en la esquina inferior izquierda (solo visible en DEV o con ?dev=1)
+    const mostrarBotonDev =
+      import.meta.env.DEV ||
+      (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('dev') === '1');
+
     this.botonDiscreto = document.createElement('button');
     this.botonDiscreto.id = 'btn-dev-toggle';
     this.botonDiscreto.type = 'button';
     this.botonDiscreto.textContent = '🛠 F2';
     this.botonDiscreto.title = 'Modo Desarrollador (F2)';
+    if (!mostrarBotonDev) {
+      this.botonDiscreto.classList.add('hidden');
+    }
     this.botonDiscreto.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.botonDiscreto.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -81,10 +89,10 @@ export class GestorDev {
 
     // 1. Map de inventarios
     const insumosEntries = Array.from(this.motor.obtenerInventarioInsumos().entries())
-      .map(([k, v]) => `<span>${k}: <b>${v}</b></span>`)
+      .map(([k, v]) => `<span>${escaparHTML(k)}: <b>${v}</b></span>`)
       .join(' ');
     const pizzasEntries = Array.from(this.motor.obtenerInventarioPizzas().entries())
-      .map(([k, v]) => `<span>${k}: <b>${v}</b></span>`)
+      .map(([k, v]) => `<span>${escaparHTML(k)}: <b>${v}</b></span>`)
       .join(' ');
 
     // 2. Máscara de bits en binario con nombre de cada bit
@@ -103,7 +111,7 @@ export class GestorDev {
     const ultimos = historial.slice(-6).reverse();
     const bufferHtml = ultimos.length === 0
       ? '<div class="dev-muted">Vacío (0 entradas)</div>'
-      : ultimos.map((t) => `<div class="dev-line">[D${t.dia}] ${t.tipo}: ${t.descripcion} (${t.monto})</div>`).join('');
+      : ultimos.map((t) => `<div class="dev-line">[D${t.dia}] ${escaparHTML(t.tipo)}: ${escaparHTML(t.descripcion)} (${t.monto})</div>`).join('');
 
     // 4. Línea de tiempo del día en curso
     let timelineHtml = '<div class="dev-muted">Sin línea de tiempo activa (abre la pizzería para generarla).</div>';
